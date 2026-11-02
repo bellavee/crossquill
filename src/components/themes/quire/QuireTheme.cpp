@@ -235,6 +235,37 @@ void QuireTheme::drawHints(GfxRenderer& renderer, const char* const labels[4], c
   renderer.setOrientation(origOrientation);
 }
 
+// Text-only like the front hints: the label sits where BaseTheme draws its
+// frame, with no box around it.
+void QuireTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn) const {
+  if (gpio.hasTouch()) return;
+
+  constexpr int slotWidth = BaseMetrics::values.sideButtonHintsWidth;
+  constexpr int slotHeight = 80;
+  constexpr int margin = 4;
+  const int screenWidth = renderer.getScreenWidth();
+  const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
+  auto drawLabel = [&](const char* label, const int x, const int y) {
+    if (label == nullptr || label[0] == '\0') return;
+    const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, label);
+    renderer.drawTextRotated90CW(SMALL_FONT_ID, x + (slotWidth - textHeight) / 2, y + (slotHeight + textWidth) / 2,
+                                 label);
+  };
+
+  if (gpio.hasEdgeSideButtons()) {
+    // X3, X4 Pro: Up on the left edge, Down on the right.
+    constexpr int y = 155;
+    drawLabel(topBtn, margin, y);
+    drawLabel(bottomBtn, screenWidth - margin - slotWidth, y);
+  } else {
+    // X4: both stacked on the right.
+    constexpr int y = 345;
+    const int x = screenWidth - margin - slotWidth;
+    drawLabel(topBtn, x, y);
+    drawLabel(bottomBtn, x, y + slotHeight);
+  }
+}
+
 // --- Home ---
 
 Rect QuireTheme::coverRect(const GfxRenderer&, const Rect tile) {

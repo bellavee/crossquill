@@ -129,7 +129,7 @@ class OptionPopup {
   bool handleButtons(const bool previous, const bool next, const bool confirm, const bool back,
                      const std::function<void()>& requestUpdate) {
     if (!active) return false;
-    const int count = std::min<int>(ownedStrings.size(), MAX_OPTIONS);
+    const int count = static_cast<int>(ownedStrings.size());
     if (previous) {
       selectedIndex = (selectedIndex - 1 + count) % count;
       requestUpdate();
@@ -186,15 +186,24 @@ class OptionPopup {
 
     const auto& metrics = UITheme::getInstance().getMetrics();
     const int totalOptions = static_cast<int>(ownedStrings.size());
-    const uint8_t count = static_cast<uint8_t>(totalOptions > MAX_OPTIONS ? MAX_OPTIONS : totalOptions);
+    int count = std::min(totalOptions, MAX_OPTIONS);
 
+    // Draws options [firstVisible, firstVisible + visible), moving the window
+    // just enough to keep the selection inside it.
     fui::DialogOption options[MAX_OPTIONS];
-    for (uint8_t i = 0; i < count; ++i) {
-      options[i].label = ownedStrings[i].c_str();
-      options[i].action = ACTION_OPTION;
-      options[i].value = static_cast<int16_t>(i);
-      options[i].state = (i == selectedIndex) ? fui::StateFocused : fui::StateNormal;
-    }
+    auto fillWindow = [&](const int visible) {
+      if (selectedIndex < firstVisible) firstVisible = selectedIndex;
+      if (selectedIndex >= firstVisible + visible) firstVisible = selectedIndex - visible + 1;
+      firstVisible = std::clamp(firstVisible, 0, std::max(0, totalOptions - visible));
+      for (int i = 0; i < visible; ++i) {
+        const int index = firstVisible + i;
+        options[i].label = ownedStrings[index].c_str();
+        options[i].action = ACTION_OPTION;
+        options[i].value = static_cast<int16_t>(index);
+        options[i].state = (index == selectedIndex) ? fui::StateFocused : fui::StateNormal;
+      }
+    };
+    fillWindow(count);
 
     fui::OptionDialogProps props;
     props.title = title.empty() ? nullptr : title.c_str();
@@ -206,7 +215,7 @@ class OptionPopup {
       props.messageText.maxLines = 6;
     }
     props.options = options;
-    props.optionCount = count;
+    props.optionCount = static_cast<uint8_t>(count);
     props.verticalOptions = true;
     // Touch only: physical buttons stay on the legacy wrap/confirm path above,
     // so the buffer never competes with it for focus/confirm dispatch.
@@ -246,7 +255,8 @@ class OptionPopup {
     // Formal two-choice dialog (Quire): a caps caption, the subject in the
     // serif, left-aligned text and the two choices side by side, over a
     // dimmed screen. Captions in scripts with diacritics keep their case.
-    const bool formal = metrics.dialogFormal && !menuLayout && count == 2 && (!title.empty() || !headline.empty());
+    const bool formal =
+        metrics.dialogFormal && !menuLayout && totalOptions == 2 && (!title.empty() || !headline.empty());
     std::string caption;
     if (formal) {
       caption = title;
@@ -278,13 +288,30 @@ class OptionPopup {
     const int16_t width = formal ? fui::clampI16(screen.width - 64)
                                  : fui::clampI16(std::min<int>(screen.width * 3 / 4,
                                                                screen.width - metrics.optionPopupDialogSideMargin * 2));
-    const int16_t height = fui::clampI16(fui::optionDialogHeight(target, props, width), 0, screen.height);
+    // Too many options for the screen: show as many as fit and scroll the rest.
+    const int maxHeight = screen.height - 2 * SCREEN_MARGIN;
+    int fullHeight = fui::optionDialogHeight(target, props, width);
+    while (fullHeight > maxHeight && count > 1) {
+      fillWindow(--count);
+      props.optionCount = static_cast<uint8_t>(count);
+      fullHeight = fui::optionDialogHeight(target, props, width);
+    }
+    const int16_t height = fui::clampI16(fullHeight, 0, screen.height);
     const fui::Rect dialogRect = fui::centeredRect(screen, fui::Size{width, height});
 
     // Chrome guard first, options after: route() scans newest-first, so the
     // option buttons win inside the dialog and the guard absorbs the rest.
     frame.hit(dialogRect, ACTION_CHROME, 0, fui::InputTouch);
     fui::optionDialog(frame, dialogRect, props);
+    if (count < totalOptions) {
+      // Position track in the dialog's right padding.
+      const int16_t trackWidth = static_cast<int16_t>(std::max(2, metrics.listScrollWidth));
+      const fui::Rect track{static_cast<int16_t>(dialogRect.x + dialogRect.width - (innerPadding + trackWidth) / 2),
+                            static_cast<int16_t>(dialogRect.y + innerPadding), trackWidth,
+                            static_cast<int16_t>(dialogRect.height - 2 * innerPadding)};
+      fui::drawListScrollIndicator(target, track, static_cast<uint32_t>(totalOptions), static_cast<uint32_t>(count),
+                                   static_cast<uint32_t>(firstVisible), trackWidth);
+    }
     // Atomically make this generation the one handleInput() reads, now that
     // every hit() call for this frame is done.
     interactions.publish();
@@ -305,17 +332,20 @@ class OptionPopup {
   }
 
  private:
-  // The dialog has no scrolling, so options past MAX_OPTIONS would render off
-  // screen anyway; a fixed cap keeps the DialogOption array on the stack and
-  // the interaction table small. +1 slot for the chrome guard rect.
+  // Most options drawn at once; longer lists scroll. A fixed cap keeps the
+  // DialogOption array on the stack and the interaction table small. +1 slot
+  // for the chrome guard rect.
   static constexpr int MAX_OPTIONS = 16;
+  // Space kept clear above and below a dialog that fills the screen height.
+  static constexpr int SCREEN_MARGIN = 16;
   static constexpr size_t INTERACTION_CAPACITY = MAX_OPTIONS + 1;
   static constexpr freeink::ui::ActionId ACTION_OPTION = 1;
   static constexpr freeink::ui::ActionId ACTION_CHROME = 2;
 
   void activate(int currentIndex, std::function<void(int)> onSelect) {
-    const int count = std::min<int>(ownedStrings.size(), MAX_OPTIONS);
+    const int count = static_cast<int>(ownedStrings.size());
     selectedIndex = currentIndex >= 0 && currentIndex < count ? currentIndex : 0;
+    firstVisible = 0;
     onSelectCallback = std::move(onSelect);
     message.clear();
     menuLayout = false;
@@ -330,6 +360,8 @@ class OptionPopup {
   bool menuLayout = false;
   std::vector<std::string> ownedStrings;
   int selectedIndex = 0;
+  // First option of the drawn window; render() moves it to follow the selection.
+  mutable int firstVisible = 0;
   std::function<void(int)> onSelectCallback;
   // Written by the render task (frame registration), routed by the loop task;
   // uiReady closes the rebuild window exactly like UiListActivity::uiReady.

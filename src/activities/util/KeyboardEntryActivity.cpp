@@ -1004,6 +1004,12 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   props.altText.font = fui::GfxRendererTarget::FONT_SMALL;
   props.gap = props.rowGap = static_cast<int16_t>(keyboardGap(metrics));
   if (urlPanel) props.uniformKeyWidth = false;  // Shortcut rows stretch independently.
+  if (!metrics.keyboardKeyOutlines) {
+    props.keyStyles = fui::defaultButtonStyles();
+    props.keyRadius = static_cast<uint8_t>(metrics.controlRadius);
+    props.padding.left = props.padding.right = static_cast<int16_t>(metrics.listInset);
+    props.spaceLabel = nullptr;  // the rule glyph marks Space once its outline is gone
+  }
   if (!mappedInput.hasTouch()) props.background = fui::Paint::none();
   frame.target().fill(kbRect, props.background);
   const int bottomEdge =

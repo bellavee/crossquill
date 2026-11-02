@@ -32,7 +32,6 @@ constexpr int labelTracking = 2;  // letter spacing of the small caps labels
 constexpr int cardPadTop = 14;
 constexpr int cardPadLeft = 20;
 constexpr int cardPadRight = 16;
-constexpr int coverWidth = 140;
 constexpr int coverTextGap = 18;
 constexpr int statusLabelWidth = 92;
 
@@ -254,6 +253,7 @@ void CrossBindTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const
   const int coverX = cardX + cardPadLeft;
   const int coverY = cardY + cardPadTop;
   const int coverH = metrics.homeCoverHeight;
+  const int coverWidth = coverH * UITheme::COVER_ASPECT_WIDTH / UITheme::COVER_ASPECT_HEIGHT;
   const auto& status = reading_status::current();
 
   if (recentBooks.empty()) {

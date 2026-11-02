@@ -71,6 +71,7 @@ constexpr ThemeMetrics values = [] {
   v.dialogFormal = true;
   v.optionPopupSmallLabels = true;
   v.settingsVersionLabel = false;
+  v.keyboardKeyOutlines = false;
   return v;
 }();
 }  // namespace QuireMetrics
@@ -86,6 +87,7 @@ class QuireTheme : public BaseTheme {
                        const char* btn4) const override;
   void drawButtonHintsPrimary(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                               const char* btn4, int primary) const override;
+  void drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn) const override;
   void drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks,
                            const int selectorIndex, bool& coverRendered, bool& coverBufferStored, bool& bufferRestored,
                            std::function<bool()> storeCoverBuffer) const override;

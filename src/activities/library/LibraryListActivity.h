@@ -127,7 +127,6 @@ class LibraryListActivity final : public UiTabListActivity {
   bool gridMode() const;
   void buildGrid(UiScreen& screen);
   void paintGridCell(freeink::ui::Rect cover, int entry);
-  void paintTypeTile(freeink::ui::Rect tile, const std::string& title, const std::string& author) const;
   // Grid buttons: side Up/Down move a row, front Left/Right move a cell (or
   // switch tabs while the tab bar has focus).
   void navigateGrid();

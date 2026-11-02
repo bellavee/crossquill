@@ -160,6 +160,9 @@ struct ThemeMetrics {
   bool optionPopupSmallLabels = false;
   // The Settings header carries the firmware version on its right.
   bool settingsVersionLabel = true;
+  // Keyboard keys are outlined. Without outlines only the selected key is
+  // marked, and the keys line up with the list selection inset.
+  bool keyboardKeyOutlines = true;
 };
 
 // What a theme's book-opening screen shows while a book is being indexed.

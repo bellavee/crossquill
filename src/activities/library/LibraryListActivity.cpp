@@ -20,6 +20,7 @@
 #include "RecentBooksStore.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
+#include "components/BookCover.h"
 #include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "components/icons/headerIcons.h"
@@ -1253,27 +1254,7 @@ void LibraryListActivity::paintGridCell(const fui::Rect cover, const int entry) 
   const std::string& coverPath = winCovers[static_cast<size_t>(slot)];
   const int radius = UITheme::getInstance().getMetrics().controlRadius;
 
-  bool drawn = false;
-  if (!coverPath.empty()) {
-    HalFile file;
-    if (Storage.openFileForRead("LIB", coverPath, file)) {
-      Bitmap bitmap(file);
-      // A failed generation leaves an empty thumb behind; it fails here and
-      // falls through to the type tile.
-      if (bitmap.parseHeaders() == BmpReaderError::Ok && bitmap.getWidth() > 0 && bitmap.getHeight() > 0) {
-        drawn = BaseTheme::drawCoverThumbFill(renderer, bitmap, Rect{cover.x, cover.y, cover.width, cover.height});
-      }
-      file.close();
-    }
-  }
-  if (drawn) {
-    // Same rounded frame as the type tiles.
-    BaseTheme::roundCoverCorners(renderer, Rect{cover.x, cover.y, cover.width, cover.height}, radius);
-    renderer.drawRoundedRect(cover.x, cover.y, cover.width, cover.height, 1, radius, true);
-  } else {
-    renderer.drawRoundedRect(cover.x, cover.y, cover.width, cover.height, 1, radius, true);
-    paintTypeTile(cover, title, author);
-  }
+  book_cover::draw(renderer, cover, coverPath, title, author, radius);
 
   if (entry == gridSelected) {
     constexpr int FRAME_GAP = 4;
@@ -1313,73 +1294,6 @@ void LibraryListActivity::paintGridCell(const fui::Rect cover, const int entry) 
   const int authorY = titleY + renderer.getLineHeight(UI_10_FONT_ID) + AUTHOR_GAP;
   const std::string byline = renderer.truncatedText(SMALL_FONT_ID, author.c_str(), cover.width);
   renderer.drawText(SMALL_FONT_ID, cover.x, authorY, byline.c_str(), true);
-}
-
-// A typeset cover, left-aligned like the lines under the grid's covers: the
-// title from the top-left corner, a short rule and the author anchored to the
-// bottom-left. Never cut: the title steps down through the italic serifs (12, then 10 pt) to the 8pt
-// sans until the whole text fits; only a title too long even for that is
-// ellipsized.
-void LibraryListActivity::paintTypeTile(const fui::Rect tile, const std::string& title,
-                                        const std::string& author) const {
-  // Safe margin, about a tenth of the cover width on every side (14px on
-  // X3, 13 on X4), so the type sits well inside the frame like a printed cover.
-  const int PAD = std::max(12, tile.width / 10);
-  constexpr int RULE_SPACE = 12;  // rule plus the space around it
-  constexpr int RULE_WIDTH = 16;
-  constexpr int MAX_LINES = 16;
-  struct TitleFont {
-    int id;
-    EpdFontFamily::Style style;
-  };
-  // CAPTION is an italic-only face, drawn with REGULAR.
-  constexpr TitleFont TITLE_FONTS[] = {{SERIF_12_FONT_ID, EpdFontFamily::ITALIC},
-                                       {SERIF_10_FONT_ID, EpdFontFamily::REGULAR},
-                                       {SMALL_FONT_ID, EpdFontFamily::REGULAR}};
-  const int width = tile.width - 2 * PAD;
-  const int height = tile.height - 2 * PAD;
-  const int authorLineHeight = renderer.getLineHeight(SMALL_FONT_ID);
-
-  auto authorLines = author.empty() ? std::vector<std::string>{}
-                                    : renderer.wrappedText(SMALL_FONT_ID, author.c_str(), width, MAX_LINES);
-  TitleFont titleFont = TITLE_FONTS[std::size(TITLE_FONTS) - 1];
-  std::vector<std::string> titleLines;
-  for (const TitleFont font : TITLE_FONTS) {
-    titleFont = font;
-    titleLines = renderer.wrappedText(font.id, title.c_str(), width, MAX_LINES, font.style);
-    const int needed = static_cast<int>(titleLines.size()) * renderer.getLineHeight(font.id) +
-                       (authorLines.empty() ? 0 : RULE_SPACE + static_cast<int>(authorLines.size()) * authorLineHeight);
-    if (needed <= height) break;
-  }
-  const int titleLineHeight = renderer.getLineHeight(titleFont.id);
-  // Still too tall at the smallest size: the author keeps up to two lines and
-  // the title takes what is left, ellipsized.
-  auto blockHeight = [&] {
-    return static_cast<int>(titleLines.size()) * titleLineHeight +
-           (authorLines.empty() ? 0 : RULE_SPACE + static_cast<int>(authorLines.size()) * authorLineHeight);
-  };
-  if (blockHeight() > height) {
-    if (authorLines.size() > 2) authorLines = renderer.wrappedText(SMALL_FONT_ID, author.c_str(), width, 2);
-    const int authorSpace =
-        authorLines.empty() ? 0 : RULE_SPACE + static_cast<int>(authorLines.size()) * authorLineHeight;
-    const int titleMax = std::max(1, (height - authorSpace) / titleLineHeight);
-    titleLines = renderer.wrappedText(titleFont.id, title.c_str(), width, titleMax, titleFont.style);
-  }
-
-  const int x = tile.x + PAD;
-  int y = tile.y + PAD;
-  for (const auto& line : titleLines) {
-    renderer.drawText(titleFont.id, x, y, line.c_str(), true, titleFont.style);
-    y += titleLineHeight;
-  }
-  if (authorLines.empty()) return;
-  // The fit check above guarantees the author block clears the title.
-  y = tile.y + tile.height - PAD - static_cast<int>(authorLines.size()) * authorLineHeight;
-  renderer.drawLine(x, y - RULE_SPACE / 2, x + RULE_WIDTH, y - RULE_SPACE / 2, true);
-  for (const auto& line : authorLines) {
-    renderer.drawText(SMALL_FONT_ID, x, y, line.c_str(), true);
-    y += authorLineHeight;
-  }
 }
 
 // "12/69 books" at the bottom right: which book is selected, out of how many.

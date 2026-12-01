@@ -62,8 +62,11 @@ struct ThemeMetrics {
   // Header status positioning is shared across built-in themes.
   // These legacy metrics no longer determine clock visibility or placement.
   bool headerShowsClock = true;
-  // Ignored: the clock stays in the top-left corner until a user setting exists.
+  // Clock slot: centered on the band, or on the left after the back arrow.
   bool headerClockCentered = false;
+  // Corner clock and battery sit this much further in than the header title,
+  // an optical bias for the digits' open sides.
+  int headerStatusExtraInset = 4;
   int menuRowHeight;
   int menuSpacing;
 
@@ -129,6 +132,45 @@ struct ThemeMetrics {
   int controlRadius;
   int sheetRadius;
   int capsuleRadius;
+
+  // Home menu without OPDS Browser and File Transfer (Bindery covers both).
+  bool homeCompactMenu = false;
+  // Tab bars mark the active tab with an underline and no band wash; with
+  // focus on the bar the active tab takes the list's selection fill.
+  bool tabsUnderline = false;
+  // Tabs hug their labels and line up from the left edge instead of sharing
+  // the bar in equal slots; the active tab is underlined, with no rule under
+  // the bar.
+  bool tabsLeftAligned = false;
+  // Library shows books as a cover grid, one column under each tab, instead
+  // of a list. Cover size: UITheme::libraryCoverHeight().
+  bool libraryCoverGrid = false;
+  // Grid cells show the title and a reading progress bar ("New" for unopened
+  // books) instead of title and author.
+  bool libraryGridProgress = false;
+  // Home has no cursor: the four front buttons run Resume, Library, Bindery
+  // and Settings directly, the side buttons open the remaining entries.
+  bool homeDirectButtons = false;
+  // Settings section rows carry a one-line summary under their title.
+  bool settingsSectionHints = false;
+  // Two-option dialogs read like a printed form: caption, serif headline,
+  // left-aligned text and the two choices side by side over a dimmed screen.
+  bool dialogFormal = false;
+  // Option popups set their choices in the small UI font.
+  bool optionPopupSmallLabels = false;
+  // The Settings header carries the firmware version on its right.
+  bool settingsVersionLabel = true;
+  // Keyboard keys are outlined. Without outlines only the selected key is
+  // marked, and the keys line up with the list selection inset.
+  bool keyboardKeyOutlines = true;
+};
+
+// What a theme's book-opening screen shows while a book is being indexed.
+struct BookOpening {
+  const char* title = nullptr;
+  const char* author = nullptr;
+  std::string coverPath;  // thumb BMP, may not exist
+  const char* status = nullptr;
 };
 
 enum UIIcon {
@@ -239,11 +281,20 @@ class BaseTheme {
   // Draws a pre-dithered cover thumb 1:1, centered and clipped to fill the
   // slot. Rescaling a dithered bitmap aliases badly, so overflow is cropped.
   static bool drawCoverThumbFill(const GfxRenderer& renderer, const Bitmap& bitmap, Rect slot, int xOffset = 0);
-  static void drawProgressBar(const GfxRenderer& renderer, Rect rect, size_t current, size_t total);
+  // Whites out the pixels outside a radius-r arc at each corner, so a cover
+  // drawn square reads as a rounded card. r = 0 leaves the corners square.
+  static void roundCoverCorners(const GfxRenderer& renderer, Rect rect, int r);
+  virtual void drawProgressBar(const GfxRenderer& renderer, Rect rect, size_t current, size_t total) const;
   void drawBatteryLeft(const GfxRenderer& renderer, Rect rect,
                        bool showPercentage = true) const;  // Left aligned (reader mode)
   virtual void drawButtonHints(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                                const char* btn4) const;
+  // As drawButtonHints, with `primary` (0-3, the slot in btn order) marked as
+  // the main action. Themes without a primary style ignore it.
+  virtual void drawButtonHintsPrimary(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
+                                      const char* btn4, int /*primary*/) const {
+    drawButtonHints(renderer, btn1, btn2, btn3, btn4);
+  }
   // Shared by every theme's drawButtonHints(): centres a hint label in its box,
   // wrapping to two lines rather than overflowing when it's too wide to fit.
   static void drawHintLabel(const GfxRenderer& renderer, int fontId, const char* label, int x, int boxWidth, int boxTop,
@@ -285,9 +336,12 @@ class BaseTheme {
   virtual void drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks,
                                    const int selectorIndex, bool& coverRendered, bool& coverBufferStored,
                                    bool& bufferRestored, std::function<bool()> storeCoverBuffer, int progress) const;
+  // rowValue (optional) is a short trailing label per row, e.g. a book count;
+  // themes without a value slot ignore it.
   virtual void drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                               const std::function<std::string(int index)>& buttonLabel,
-                              const std::function<UIIcon(int index)>& rowIcon) const;
+                              const std::function<UIIcon(int index)>& rowIcon,
+                              const std::function<std::string(int index)>& rowValue = nullptr) const;
   static void drawSelectionHandle(const GfxRenderer& renderer, Rect rect, bool left);
   static void drawSelectionActions(const GfxRenderer& renderer, Rect rect, int count = 3, int firstAction = 0);
   virtual Rect drawPopup(const GfxRenderer& renderer, const char* message) const;
@@ -300,9 +354,24 @@ class BaseTheme {
   virtual void drawTextField(const GfxRenderer& renderer, Rect rect, const int textWidth, bool cursorMode = false,
                              int contentStartX = 0, int contentWidth = 0) const;
   virtual bool showsFileIcons() const { return false; }
+  // The home card shows chapter, progress and sync status: HomeActivity loads
+  // reading_status for the featured book on entry.
+  virtual bool usesReadingStatus() const { return false; }
+  // Draws a header's title row itself (below the status strip of `band`),
+  // for screens that build their header through FreeInkUI with no title.
+  // rightReserve keeps clear of trailing header buttons. False = the theme
+  // has no custom title row; the caller keeps the FreeInkUI title.
+  virtual bool drawHeaderTitleRow(const GfxRenderer&, Rect, const char*, const char*, int) const { return false; }
+  virtual bool hasHeaderTitleRow() const { return false; }
   // Thumb generation height for home covers; 0 means use metrics.homeCoverHeight.
   // Themes with slots wider than 0.6 aspect override this so covers still fill.
   virtual int homeCoverThumbHeight(const GfxRenderer&) const { return 0; }
+  // Part of the home tile kept as a snapshot between repaints (only the slow
+  // cover read needs it). Default: the whole tile.
+  virtual Rect homeCoverSnapshotRect(const GfxRenderer&, const Rect tile) const { return tile; }
+  // Full-screen "opening this book" page in place of the indexing popup.
+  // False = the theme has none; the caller shows drawPopup instead.
+  virtual bool drawBookOpening(const GfxRenderer&, const BookOpening&) const { return false; }
 
   static constexpr int batteryPercentSpacing = 4;
 };

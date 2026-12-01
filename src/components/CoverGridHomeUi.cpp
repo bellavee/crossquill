@@ -16,6 +16,7 @@
 #include "icons/library.h"
 #include "icons/settings2.h"
 #include "icons/transfer.h"
+#include "icons/wifi.h"
 #include "util/BookProgress.h"
 
 namespace fui = freeink::ui;
@@ -63,7 +64,7 @@ void CoverGridHomeUi::noteThumbHeight(int slotHeight) {
   // One shared height for every slot (hero and grid covers are the same
   // size). The +8 surplus gives the paint clip a little bleed so the art's
   // rightward nudge never exposes the left edge; covers narrower than the
-  // 2:3 slot may show a thin sliver at the sides rather than being cropped.
+  // 5:7 slot may show a thin sliver at the sides rather than being cropped.
   const int height = std::max(1, slotHeight + 8);
   if (thumbHeight != height) {
     thumbHeight = height;
@@ -213,12 +214,15 @@ void CoverGridHomeUi::drawCurrent(UiScreen& screen, fui::Rect rect, const int co
   card.progressHeight = 6;
   card.padding = fui::Insets{6, 6, 6, 6};
   card.gap = theme.spaceLg + theme.spaceSm;
-  // Fit the shared 2:3 cover box within both the row and a grid column. No
+  // Fit the shared 5:7 cover box within both the row and a grid column. No
   // gap reserve: the cell insets already keep adjacent covers apart, and the
   // SpaceBetween layout absorbs whatever slack remains.
   const int maxCoverWidth = rect.width / GRID_COLUMNS - 2 * COVER_CELL_INSET;
-  card.coverSize.height = std::max(1, std::min(std::min<int>(rect.height, coverRowHeight) - 12, maxCoverWidth * 3 / 2));
-  card.coverSize.width = std::max(1, card.coverSize.height * 2 / 3);
+  card.coverSize.height =
+      std::max(1, std::min(std::min<int>(rect.height, coverRowHeight) - 12,
+                           maxCoverWidth * UITheme::COVER_ASPECT_HEIGHT / UITheme::COVER_ASPECT_WIDTH));
+  card.coverSize.width =
+      std::max(1, card.coverSize.height * UITheme::COVER_ASPECT_WIDTH / UITheme::COVER_ASPECT_HEIGHT);
   noteThumbHeight(card.coverSize.height);
   gridBounds = layoutGrid(screen.body());
   rect.x = gridBounds.x;
@@ -283,10 +287,13 @@ void CoverGridHomeUi::drawGrid(UiScreen& screen) {
 }
 
 void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
-  static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon, BlocksIcon, TransferIcon, Settings2Icon};
+  // Same order as HomeActivity::indexToMenuItem; slot 3 (OPDS) only with servers.
+  static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon,  WifiIcon,
+                                             BlocksIcon, TransferIcon, Settings2Icon};
+  static constexpr int SLOT_TAB_INDEX = 3;
   int count = 0;
-  for (int i = 0; i < 5; ++i) {
-    if (i == 2 && slotTab == SlotTab::NONE) continue;
+  for (int i = 0; i < 6; ++i) {
+    if (i == SLOT_TAB_INDEX && slotTab == SlotTab::NONE) continue;
     auto& tab = tabItems[count];
     tab.value = books->size() + count;
     tab.selected = selected == tab.value;
@@ -303,8 +310,8 @@ void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
   tabs.iconPainter = [](fui::DrawTarget&, fui::Rect iconRect, const fui::TabItem& tab, uint8_t, void* user) {
     const auto& self = *static_cast<CoverGridHomeUi*>(user);
     const int index = tab.value - static_cast<int>(self.books->size());
-    const int icon = self.slotTab == SlotTab::NONE && index >= 2 ? index + 1 : index;
-    const uint8_t* bitmap = icon == 2 && self.slotTab == SlotTab::OPDS ? BookIcon : ICONS[icon];
+    const int icon = self.slotTab == SlotTab::NONE && index >= SLOT_TAB_INDEX ? index + 1 : index;
+    const uint8_t* bitmap = icon == SLOT_TAB_INDEX && self.slotTab == SlotTab::OPDS ? BookIcon : ICONS[icon];
     self.renderer.drawIcon(bitmap, iconRect.x, iconRect.y, iconRect.width);
     return true;
   };

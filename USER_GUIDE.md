@@ -302,8 +302,11 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
 
 - **Extra Paragraph Spacing**: Set how to handle paragraph breaks:
   
-  - "ON" - Vertical space will be added between paragraphs in Reading Mode
-  - "OFF" - Paragraphs will not have vertical space added, but will have first-line indentation
+  - "ON" - Half a line of vertical space is added after every paragraph in Reading Mode
+  - "OFF" - Paragraphs will not have vertical space added
+  - "Half" - Half an em of space between consecutive paragraphs (like KOReader's `p + p { margin-top: .5em }`)
+
+- **Paragraph Indentation**: Indent the first line of each paragraph by 1 to 5 spaces, or "OFF" for none, independent of paragraph spacing. Hanging (negative) indents from the book are kept.
 
 - **Dictionary**: Select the StarDict dictionary used for word lookups while reading, or "None" to disable lookups. *(Only shown when at least one dictionary folder exists under `/dictionaries/` on the SD card — see [docs/dictionary.md](docs/dictionary.md) for setup and usage.)*
 

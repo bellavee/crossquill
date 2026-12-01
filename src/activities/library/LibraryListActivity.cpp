@@ -1,5 +1,6 @@
 #include "LibraryListActivity.h"
 
+#include <Bitmap.h>
 #include <BoardConfig.h>
 #include <FreeInkUIIcon.h>
 #include <GfxRenderer.h>
@@ -19,6 +20,7 @@
 #include "RecentBooksStore.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
+#include "components/BookCover.h"
 #include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "components/icons/headerIcons.h"
@@ -26,10 +28,13 @@
 #include "components/icons/search32.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#include "util/ReadingStats.h"
 
 namespace fui = freeink::ui;
 
 namespace {
+// Reading bar under a grid cover (metrics.libraryGridProgress).
+constexpr int PROGRESS_HEIGHT = 8;
 constexpr int SIDE_PADDING = 12;
 
 // Side clearance for the footer text in the panel's bottom corners.
@@ -112,6 +117,9 @@ void LibraryListActivity::onEnter() {
     LOG_ERR("LIB", "index was built without duplicate detection");
   }
   resolvePinned();
+  // The cover grid opens on the first book rather than the tab bar: a shelf
+  // is for picking a book, and Up reaches the tabs in one step.
+  if (gridMode() && bookRowCount() > 0) activeNav().requestSelection(1);
 
   // Entered while Confirm was still held (typical when launched from the home
   // menu): ignore its release, or we would open whatever sits at row 0.
@@ -213,22 +221,26 @@ void LibraryListActivity::refreshOverlap() {
   std::sort(overlapRows, overlapRows + overlapCount);
 }
 
+bool LibraryListActivity::bookPathFor(const int entry, std::string& path) {
+  path.clear();
+  if (entry < pinnedCount()) {
+    const RecentBook* book = storeBook(entry);
+    if (!book) return false;
+    path = book->path;
+    return true;
+  }
+  if (!index.isOpen()) return false;
+  const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+  if (ordinal == 0xFFFF) return false;
+  library::ClixRecord record{};
+  return index.readRecord(ordinal, record) && index.readPath(record, path);
+}
+
 void LibraryListActivity::openSelectedBook() {
   std::string path;
-  if (selectedEntry() < pinnedCount()) {
-    const RecentBook* book = storeBook(selectedEntry());
-    if (!book) return;
-    path = book->path;
-  } else {
-    if (!index.isOpen()) return;
-    const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(selectedEntry())));
-    if (ordinal == 0xFFFF) return;
-
-    library::ClixRecord record{};
-    if (!index.readRecord(ordinal, record) || !index.readPath(record, path)) {
-      LOG_ERR("LIB", "cannot resolve path for row %d", selectedEntry());
-      return;
-    }
+  if (!bookPathFor(selectedEntry(), path)) {
+    LOG_ERR("LIB", "cannot resolve path for row %d", selectedEntry());
+    return;
   }
   openBookByPath(path);
 }
@@ -804,7 +816,72 @@ bool LibraryListActivity::handleButtons() {
   return false;
 }
 
+void LibraryListActivity::navigateGrid() {
+  using Button = MappedInputManager::Button;
+  const int count = listCount();
+  if (count <= 0) return;
+  const int columns = std::max(1, gridColumns);
+  const bool tabs = tabsFocused();
+
+  // Front buttons: one cell, wrapping across rows; on the tab bar they switch
+  // tabs instead.
+  auto left = [this, tabs] {
+    if (tabs) {
+      if (!degraded) stepTab(-1);
+    } else if (ringPos() > 1) {
+      moveRingTo(ringPos() - 1);
+    }
+  };
+  auto right = [this, tabs, count] {
+    if (tabs) {
+      if (!degraded) stepTab(1);
+    } else if (ringPos() < count) {
+      moveRingTo(ringPos() + 1);
+    }
+  };
+  buttonNavigator.onRelease({Button::ScreenLeft}, left);
+  buttonNavigator.onRelease({Button::ScreenRight}, right);
+  buttonNavigator.onContinuous({Button::ScreenLeft}, left);
+  buttonNavigator.onContinuous({Button::ScreenRight}, right);
+
+  // Side buttons: one row. Up from the top row returns to the tab bar, Up on
+  // the tab bar opens Search (the list's Previous does the same); Down with
+  // no book straight below, but a shorter last row still to come, lands on
+  // the last book.
+  buttonNavigator.onRelease({Button::ScreenUp}, [this, tabs, columns] {
+    if (tabs) {
+      if (!degraded) openSearch();
+    } else if (selectedEntry() >= columns) {
+      moveRingTo(ringPos() - columns);
+    } else if (!degraded) {
+      moveRingTo(0);
+    }
+  });
+  buttonNavigator.onRelease({Button::ScreenDown}, [this, tabs, columns, count] {
+    if (tabs) {
+      moveRingTo(1);
+    } else if (selectedEntry() + columns < count) {
+      moveRingTo(ringPos() + columns);
+    } else if (selectedEntry() / columns < (count - 1) / columns) {
+      moveRingTo(count);
+    }
+  });
+  // Held side buttons flip whole pages.
+  buttonNavigator.onContinuous({Button::ScreenUp}, [this, tabs] {
+    if (tabs) return;
+    moveRingTo(std::max(0, selectedEntry() - activeNav().inputPageRows()) + 1);
+  });
+  buttonNavigator.onContinuous({Button::ScreenDown}, [this, tabs, count] {
+    if (tabs) return;
+    moveRingTo(std::min(count - 1, selectedEntry() + activeNav().inputPageRows()) + 1);
+  });
+}
+
 void LibraryListActivity::navigateButtons() {
+  if (gridMode()) {
+    navigateGrid();
+    return;
+  }
   const int count = listCount();
   if (mappedInput.wasPressed(MappedInputManager::Button::NavNext) ||
       mappedInput.wasPressed(MappedInputManager::Button::NavPrevious)) {
@@ -992,12 +1069,26 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
     // unified band.
   }
   const auto frameRect = screen.frame().screen();
+  // Themes with their own title row (CrossBind) draw the title after the
+  // FreeInkUI band, clear of the trailing search button.
+  const int trailingReserve = degraded ? 0 : header.trailingSize;
+  const char* title = header.title;
+  const bool themedTitle = !mappedInput.hasTouch() && GUI.hasHeaderTitleRow();
+  if (themedTitle) header.title = nullptr;
   // Header and tabs share a screen-relative boundary, independent of bezel insets.
   const fui::Rect band = BaseTheme::headerBand(renderer,
                                                fui::Rect{frameRect.x, static_cast<int16_t>(metrics.topPadding),
                                                          frameRect.width, static_cast<int16_t>(metrics.headerHeight)},
                                                header);
   fui::header(screen.frame(), band, header);
+  if (themedTitle) {
+    // The book count rides on the right of the title row (not while searching).
+    char count[24] = "";
+    if (!degraded && query.empty() && bookRowCount() > 0) {
+      snprintf(count, sizeof(count), tr(STR_HOME_BOOKS_FORMAT), bookRowCount());
+    }
+    GUI.drawHeaderTitleRow(renderer, Rect{band.x, band.y, band.width, band.height}, title, count, trailingReserve);
+  }
 }
 
 void LibraryListActivity::buildScreen(UiScreen& screen) {
@@ -1026,7 +1117,202 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
     screen.centeredText(message);
     return;
   }
-  buildRows(screen);
+  if (gridMode()) {
+    buildGrid(screen);
+  } else {
+    buildRows(screen);
+  }
+}
+
+bool LibraryListActivity::gridMode() const {
+  return UITheme::getInstance().getMetrics().libraryCoverGrid && !groupsCollapsed;
+}
+
+// One page of covers, one column under each tab. The viewport moves a whole
+// page at a time (a page-aligned top), so on e-ink the grid flips like a
+// shelf page instead of creeping up by a row per step. ListNav still owns the
+// selection, follow and swipe requests; its page size is the cell count.
+void LibraryListActivity::buildGrid(UiScreen& screen) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  constexpr int LABEL_GAP = 6;    // cover to title line (paintGridCell)
+  constexpr int AUTHOR_GAP = -2;  // title line to author line (paintGridCell)
+  constexpr int MIN_ROW_GAP = 4;
+  constexpr int MAX_ROW_GAP = 40;
+  // Room above the first row for the selection frame drawn around a cover.
+  constexpr int FRAME_ROOM = 4;
+
+  const int coverH = UITheme::getInstance().libraryCoverHeight(renderer);
+  // 5:7 slot. Thumbs are scaled to cover their 0.6 box, so a 5:7 cover comes
+  // out exactly this wide; wider art is cropped, narrower art is centered.
+  const int coverW = coverH * UITheme::COVER_ASPECT_WIDTH / UITheme::COVER_ASPECT_HEIGHT;
+  // Title and author, or (libraryGridProgress) a small title over the progress bar.
+  const int rowHeight = metrics.libraryGridProgress ? coverH + LABEL_GAP + 2 * renderer.getLineHeight(SMALL_FONT_ID)
+                                                    : coverH + LABEL_GAP + renderer.getLineHeight(UI_10_FONT_ID) +
+                                                          AUTHOR_GAP + renderer.getLineHeight(SMALL_FONT_ID);
+  const auto body = screen.body();
+  // Columns use the tab bar's slot geometry (buildTabBar: full screen width
+  // inset by the side padding, equal slots split by tabSpacing), so each
+  // column of covers centers under its tab unless the tabs are left-aligned.
+  const auto frameRect = screen.frame().screen();
+  const int side = metrics.contentSidePadding;
+  const int columnGap = metrics.tabSpacing;
+  const fui::Rect rect{static_cast<int16_t>(frameRect.x + side), static_cast<int16_t>(body.y + FRAME_ROOM),
+                       static_cast<int16_t>(frameRect.width - 2 * side),
+                       static_cast<int16_t>(body.height - FRAME_ROOM)};
+  const int columns = TAB_SLOTS;
+  const int rows = std::max(1, (rect.height + MIN_ROW_GAP) / (rowHeight + MIN_ROW_GAP));
+  // Spread the leftover height between rows so the last row sits on the
+  // readout line rather than leaving a ragged gap at the bottom.
+  const int rowGap = rows > 1 ? std::min(MAX_ROW_GAP, (rect.height - rows * rowHeight) / (rows - 1)) : 0;
+  const int page = rows * columns;
+  const int count = listCount();
+
+  // Selection, follow and pending swipes through ListNav, measured in cells.
+  auto& nav = activeNav();
+  const bool follow = nav.followOnBuild.load();
+  const int previousTop = nav.top;
+  fui::ListProps viewport;
+  nav.syncToProps(fui::Rect{0, 0, 1, static_cast<int16_t>(page)}, 1, 0, count, viewport, 1);
+  const int lastPageTop = count > 0 ? ((count - 1) / page) * page : 0;
+  int top = nav.top;
+  if (follow && viewport.selectedIndex >= 0) {
+    top = (viewport.selectedIndex / page) * page;
+  } else if (top > previousTop) {
+    top = ((top + page - 1) / page) * page;  // a forward swipe lands on the next page
+  } else {
+    top = (top / page) * page;
+  }
+  top = std::clamp(top, 0, lastPageTop);
+  nav.followPending = false;
+  // Publishes the page size that holds and swipes step by.
+  nav.onListRendered(static_cast<uint16_t>(top), page, true);
+
+  // Materialize the page: text for every cell, and a thumb path only where a
+  // thumb at the grid's size already exists. Nothing is generated here.
+  const size_t cap = static_cast<size_t>(page);
+  if (winTitles.size() < cap) winTitles.resize(cap);
+  if (winAuthors.size() < cap) winAuthors.resize(cap);
+  if (winCovers.size() < cap) winCovers.resize(cap);
+  if (winPercents.size() < cap) winPercents.resize(cap);
+  std::string path;
+  path.reserve(128);
+  for (int slot = 0; slot < page && top + slot < count; slot++) {
+    const int entry = top + slot;
+    rowTextFor(entry, winTitles[static_cast<size_t>(slot)], winAuthors[static_cast<size_t>(slot)]);
+    std::string& cover = winCovers[static_cast<size_t>(slot)];
+    cover.clear();
+    winPercents[static_cast<size_t>(slot)] = -1;
+    if (bookPathFor(entry, path)) {
+      if (metrics.libraryGridProgress) {
+        winPercents[static_cast<size_t>(slot)] = static_cast<int8_t>(reading_stats::bookPercent(path));
+      }
+      cover = bookThumbPath(path, coverH);
+      if (!cover.empty() && !Storage.exists(cover.c_str())) cover.clear();
+    }
+  }
+
+  gridFirst = top;
+  gridSelected = viewport.selectedIndex;
+  gridColumns = columns;
+
+  gridProps.itemProvider = &LibraryListActivity::gridItemTrampoline;
+  gridProps.itemProviderUserData = this;
+  gridProps.coverPainter = &LibraryListActivity::gridCoverTrampoline;
+  gridProps.coverPainterUserData = this;
+  gridProps.count = static_cast<uint16_t>(count);
+  gridProps.topIndex = static_cast<uint16_t>(top);
+  gridProps.selectedIndex = static_cast<int16_t>(gridSelected);
+  gridProps.action = ACTION_ROW;
+  gridProps.inputMask = fui::InputTouch | fui::InputLongPress;
+  // The painter draws the cover, its label and the selection; the cell
+  // itself stays transparent.
+  gridProps.cellStyles = fui::plainStyles();
+  gridProps.columns = static_cast<uint8_t>(columns);
+  // Equal cells with the cover centered: the tab slot centers.
+  gridProps.columnLayout = fui::CoverGridColumnLayout::EqualWidth;
+  gridProps.cellInset = fui::Insets{};
+  // The SDK indicator would narrow the grid and pull the columns off the
+  // tabs; drawn in the right padding below instead.
+  gridProps.scrollIndicator = false;
+  gridProps.coverSize = fui::Size{static_cast<int16_t>(coverW), static_cast<int16_t>(coverH)};
+  gridProps.rowHeight = static_cast<int16_t>(rowHeight);
+  gridProps.gap = static_cast<int16_t>(columnGap);
+  gridProps.rowGap = static_cast<int16_t>(rowGap);
+  gridProps.labelHeight = 0;
+  gridProps.minTouchSize = screen.theme().minTouchSize;
+  fui::coverGrid(screen.frame(), rect, gridProps);
+  const int scrollWidth = metrics.listScrollWidth;
+  fui::drawListScrollIndicator(screen.target(),
+                               fui::Rect{static_cast<int16_t>(rect.x + rect.width + (side - scrollWidth) / 2), rect.y,
+                                         static_cast<int16_t>(scrollWidth), rect.height},
+                               static_cast<uint32_t>(count), static_cast<uint32_t>(page), static_cast<uint32_t>(top),
+                               static_cast<int16_t>(scrollWidth));
+  LOG_DBG("LIB", "grid tab=%d top=%d page=%d (%dx%d) count=%d", activeTabIndex, top, page, columns, rows, count);
+}
+
+fui::CoverGridItem LibraryListActivity::gridItemTrampoline(const uint16_t index, void*) {
+  // No title: the painter draws its own label under the cover.
+  return fui::coverGridItem(nullptr, index);
+}
+
+bool LibraryListActivity::gridCoverTrampoline(fui::DrawTarget&, const fui::Rect rect, const fui::CoverGridItem&,
+                                              const uint16_t index, void* user) {
+  static_cast<LibraryListActivity*>(user)->paintGridCell(rect, index);
+  return true;
+}
+
+// One cell: the cached cover, or a type tile when the book has no thumb at
+// this size; the title and author lines under it, left-aligned to the cover
+// and no wider than it;
+// and, when selected, a frame around the cover (the text stays plain).
+void LibraryListActivity::paintGridCell(const fui::Rect cover, const int entry) {
+  const int slot = entry - gridFirst;
+  if (slot < 0 || slot >= static_cast<int>(winTitles.size())) return;
+  const std::string& title = winTitles[static_cast<size_t>(slot)];
+  const std::string& author = winAuthors[static_cast<size_t>(slot)];
+  const std::string& coverPath = winCovers[static_cast<size_t>(slot)];
+  const int radius = UITheme::getInstance().getMetrics().controlRadius;
+
+  book_cover::draw(renderer, cover, coverPath, title, author, radius);
+
+  if (entry == gridSelected) {
+    constexpr int FRAME_GAP = 4;
+    constexpr int FRAME_WIDTH = 3;
+    renderer.drawRoundedRect(cover.x - FRAME_GAP, cover.y - FRAME_GAP, cover.width + 2 * FRAME_GAP,
+                             cover.height + 2 * FRAME_GAP, FRAME_WIDTH, radius, true);
+  }
+
+  // Line positions match buildGrid's row height (LABEL_GAP, AUTHOR_GAP).
+  constexpr int LABEL_GAP = 6;
+  constexpr int AUTHOR_GAP = -2;  // the UI font's line box carries enough leading
+  const int titleY = cover.y + cover.height + LABEL_GAP;
+  if (UITheme::getInstance().getMetrics().libraryGridProgress) {
+    // Small title (bold on the selected book) over its reading progress.
+    const auto style = entry == gridSelected ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    const std::string label = renderer.truncatedText(SMALL_FONT_ID, title.c_str(), cover.width, style);
+    renderer.drawText(SMALL_FONT_ID, cover.x, titleY, label.c_str(), true, style);
+    // The second line holds the bar, or "New" for a book never opened.
+    const int lineY = titleY + renderer.getLineHeight(SMALL_FONT_ID);
+    const int percent = winPercents[static_cast<size_t>(slot)];
+    if (percent < 0) {
+      renderer.drawText(SMALL_FONT_ID, cover.x, lineY, tr(STR_QUIRE_NEW), true);
+      return;
+    }
+    const int barY = lineY + (renderer.getLineHeight(SMALL_FONT_ID) - PROGRESS_HEIGHT) / 2;
+    const int fill = cover.width * percent / 100;
+    if (fill > 0) {
+      renderer.fillRoundedRect(cover.x, barY, std::max(fill, PROGRESS_HEIGHT), PROGRESS_HEIGHT, PROGRESS_HEIGHT / 2,
+                               Color::Black);
+    }
+    renderer.drawRoundedRect(cover.x, barY, cover.width, PROGRESS_HEIGHT, 2, PROGRESS_HEIGHT / 2, true);
+    return;
+  }
+  const std::string label = renderer.truncatedText(UI_10_FONT_ID, title.c_str(), cover.width);
+  renderer.drawText(UI_10_FONT_ID, cover.x, titleY, label.c_str(), true);
+  if (author.empty()) return;
+  const int authorY = titleY + renderer.getLineHeight(UI_10_FONT_ID) + AUTHOR_GAP;
+  const std::string byline = renderer.truncatedText(SMALL_FONT_ID, author.c_str(), cover.width);
+  renderer.drawText(SMALL_FONT_ID, cover.x, authorY, byline.c_str(), true);
 }
 
 // "12/69 books" at the bottom right: which book is selected, out of how many.
@@ -1094,7 +1380,10 @@ void LibraryListActivity::drawFooter() {
   const char* backLabel = backGoesHome ? tr(STR_HOME) : tr(STR_BACK);
   const char* confirmLabel = groupsCollapsed ? tr(STR_SELECT) : tr(STR_OPEN);
   const bool canSearch = tabsFocused() && !degraded;
-  const auto labels = mappedInput.mapLabels(backLabel, tabsFocused() ? tr(STR_TOGGLE) : confirmLabel,
-                                            canSearch ? tr(STR_SEARCH) : tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  const bool grid = gridMode();
+  const char* prevLabel = grid ? tr(STR_DIR_LEFT) : (canSearch ? tr(STR_SEARCH) : tr(STR_DIR_UP));
+  const char* nextLabel = grid ? tr(STR_DIR_RIGHT) : tr(STR_DIR_DOWN);
+  const auto labels =
+      mappedInput.mapLabels(backLabel, tabsFocused() ? tr(STR_TOGGLE) : confirmLabel, prevLabel, nextLabel);
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }

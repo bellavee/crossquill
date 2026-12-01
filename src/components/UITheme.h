@@ -50,6 +50,14 @@ class UITheme {
   // board's UI scale. getCoverThumbPath() names the file by that size too.
   static int coverThumbPixels(int coverHeight);
   static std::string getCoverThumbPath(std::string coverBmpPath, int coverHeight);
+  // Cover slots are 5:7 (1.4:1), the shape the Bindery covers are made in.
+  static constexpr int COVER_ASPECT_WIDTH = 5;
+  static constexpr int COVER_ASPECT_HEIGHT = 7;
+  // Cover height of the library cover grid (5:7 covers, as wide as a tab slot
+  // allows), or 0 when the theme shows a list. Thumbs are drawn 1:1, so this is
+  // also the height library thumbs are generated at; it depends only on the
+  // portrait screen width, so home and library agree on it.
+  int libraryCoverHeight(const GfxRenderer& renderer) const;
   static UIIcon getFileIcon(const std::string& filename);
   static int getStatusBarHeight();
   static int getProgressBarHeight();

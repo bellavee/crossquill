@@ -121,7 +121,22 @@ bool BaseTheme::drawCoverThumbFill(const GfxRenderer& renderer, const Bitmap& bi
   return drawn;
 }
 
-void BaseTheme::drawProgressBar(const GfxRenderer& renderer, Rect rect, const size_t current, const size_t total) {
+void BaseTheme::roundCoverCorners(const GfxRenderer& renderer, const Rect rect, const int r) {
+  for (int dy = 0; dy < r; ++dy) {
+    for (int dx = 0; dx < r; ++dx) {
+      const float cx = r - dx - 0.5f;
+      const float cy = r - dy - 0.5f;
+      if (cx * cx + cy * cy <= static_cast<float>(r * r)) continue;
+      renderer.drawPixel(rect.x + dx, rect.y + dy, false);
+      renderer.drawPixel(rect.x + rect.width - 1 - dx, rect.y + dy, false);
+      renderer.drawPixel(rect.x + dx, rect.y + rect.height - 1 - dy, false);
+      renderer.drawPixel(rect.x + rect.width - 1 - dx, rect.y + rect.height - 1 - dy, false);
+    }
+  }
+}
+
+void BaseTheme::drawProgressBar(const GfxRenderer& renderer, Rect rect, const size_t current,
+                                const size_t total) const {
   if (total == 0) {
     return;
   }
@@ -284,7 +299,13 @@ namespace {
 int headerBandTopShift() { return BaseTheme::HEADER_STATUS_TOP - UITheme::getInstance().getMetrics().topPadding; }
 }  // namespace
 
-int BaseTheme::headerStatusInset() { return HEADER_STATUS_EDGE_INSET; }
+// Slightly inside the side padding: the battery's boxed glyph and the clock
+// digits read wider than text/cover ink on the same line, so flush placement
+// looks like it overhangs the content columns.
+int BaseTheme::headerStatusInset() {
+  const ThemeMetrics& metrics = UITheme::getInstance().getMetrics();
+  return metrics.headerSidePadding + metrics.headerStatusExtraInset;
+}
 
 void BaseTheme::applyHeaderStatus(const GfxRenderer& renderer, freeink::ui::HeaderProps& props) {
   const ThemeMetrics& metrics = UITheme::getInstance().getMetrics();
@@ -739,7 +760,8 @@ int BaseTheme::getMenuRowHeight(const GfxRenderer&) const { return UITheme::getI
 
 void BaseTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                                const std::function<std::string(int index)>& buttonLabel,
-                               const std::function<UIIcon(int index)>& rowIcon) const {
+                               const std::function<UIIcon(int index)>& rowIcon,
+                               const std::function<std::string(int index)>&) const {
   for (int i = 0; i < buttonCount; ++i) {
     const int tileY = BaseMetrics::values.verticalSpacing + rect.y +
                       static_cast<int>(i) * (BaseMetrics::values.menuRowHeight + BaseMetrics::values.menuSpacing);

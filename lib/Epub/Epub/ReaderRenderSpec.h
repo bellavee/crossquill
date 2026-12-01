@@ -5,6 +5,14 @@
 // reader font wherever the book uses its body font.
 enum class PublisherFonts : uint8_t { Off = 0, Accents = 1, All = 2 };
 
+// Paragraph spacing modes, stored in CrossPointSettings::extraParagraphSpacing.
+enum ParagraphSpacingMode : uint8_t {
+  PARAGRAPH_SPACING_OFF = 0,
+  PARAGRAPH_SPACING_EXTRA = 1,  // half a line after every paragraph
+  PARAGRAPH_SPACING_HALF = 2,   // `p + p { margin-top: .5em }`
+  PARAGRAPH_SPACING_COUNT
+};
+
 // The resolved text-rendering configuration a reader hands to the layout
 // engine. Section-cache validation keys on every field: a section file built
 // with a different spec is discarded and rebuilt.
@@ -17,7 +25,7 @@ enum class PublisherFonts : uint8_t { Off = 0, Accents = 1, All = 2 };
 struct ReaderRenderSpec {
   int fontId = 0;
   float lineCompression = 1.0f;  // Multiplier of font size in pixels, independent of advanceY.
-  bool extraParagraphSpacing = false;
+  uint8_t extraParagraphSpacing = PARAGRAPH_SPACING_OFF;
   uint8_t paragraphIndentSpaces = 2;
   int8_t characterSpacing = 0;
   uint8_t wordSpacingPercent = 100;

@@ -946,6 +946,12 @@ void SdCardFontSystem::setupTtfUiFallbacks(GfxRenderer& renderer) {
   // allocating separate FT_Face objects in DRAM.
   static constexpr size_t kUiFallbackMinInternalHeap = 24 * 1024;
   for (const auto& ui : kUiFontSizes) {
+    // Several UI fonts share a point size; they share its fallback instance.
+    const int sharedId = computeTtfFontId((ttfFamily_ + "\x01ui").c_str(), ui.pointSize);
+    if (std::find(ttfUiIds_.begin(), ttfUiIds_.end(), sharedId) != ttfUiIds_.end()) {
+      renderer.setFallbackFont(ui.fontId, sharedId);
+      continue;
+    }
     if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) == 0) {
       const size_t internalFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
       if (internalFree < kUiFallbackMinInternalHeap) {

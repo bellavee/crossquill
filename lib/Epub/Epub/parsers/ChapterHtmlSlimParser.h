@@ -56,6 +56,9 @@ class ChapterHtmlSlimParser {
   int fontId;
   float lineCompression;
   bool extraParagraphSpacing;
+  bool halfParagraphSpacing;
+  // Depth of the most recently closed <p> while no other element has opened since; -1 otherwise
+  int lastClosedParagraphDepth = -1;
   uint8_t paragraphIndentSpaces = 2;
   int8_t characterSpacing = 0;
   uint8_t wordSpacingPercent = 100;
@@ -307,7 +310,7 @@ class ChapterHtmlSlimParser {
  public:
   explicit ChapterHtmlSlimParser(
       std::shared_ptr<Epub> epub, const std::string& filepath, GfxRenderer& renderer, const int fontId,
-      const float lineCompression, const bool extraParagraphSpacing, const uint8_t paragraphAlignment,
+      const float lineCompression, const uint8_t paragraphSpacing, const uint8_t paragraphAlignment,
       const uint16_t viewportWidth, const uint16_t viewportHeight, const bool hyphenationEnabled,
       const bool focusReadingEnabled,
       const std::function<void(std::unique_ptr<Page>, uint16_t, uint16_t, uint32_t)>& completePageFn,
@@ -320,7 +323,8 @@ class ChapterHtmlSlimParser {
         renderer(renderer),
         fontId(fontId),
         lineCompression(lineCompression),
-        extraParagraphSpacing(extraParagraphSpacing),
+        extraParagraphSpacing(paragraphSpacing == PARAGRAPH_SPACING_EXTRA),
+        halfParagraphSpacing(paragraphSpacing == PARAGRAPH_SPACING_HALF),
         paragraphAlignment(paragraphAlignment),
         viewportWidth(viewportWidth),
         viewportHeight(viewportHeight),

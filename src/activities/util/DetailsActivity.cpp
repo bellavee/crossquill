@@ -165,7 +165,10 @@ void DetailsActivity::buildScreen(UiScreen& screen) {
   props.book.detailText = theme.bodyText;
   props.book.seriesLines = 1;
   if (spec.showCover) {
-    // Component default hero height, sized for the cover.
+    // Component default hero height; a 5:7 slot of that height (narrower heroes shrink it).
+    props.book.coverSize =
+        fui::Size{static_cast<int16_t>(props.heroHeight * UITheme::COVER_ASPECT_WIDTH / UITheme::COVER_ASPECT_HEIGHT),
+                  props.heroHeight};
     props.book.coverPainter = &DetailsActivity::paintCover;
     props.book.coverPainterUserData = this;
   } else {

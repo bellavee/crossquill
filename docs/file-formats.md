@@ -6,10 +6,15 @@ All POD fields are written in the ESP32 little-endian representation used by
 
 ## `book.bin`
 
-### Version 10
+### Version 11
 
 `book.bin` stores EPUB metadata plus lookup tables for spine and TOC entries.
 The current firmware writes this version from `BookMetadataCache`.
+
+Version 11 keeps the version 10 layout. TOC titles are stored with each run of
+ASCII whitespace (line breaks and indentation from pretty-printed NCX or nav
+files) collapsed to one space and the ends trimmed, so earlier caches are
+rebuilt. Saved progress is kept.
 
 ImHex pattern:
 
@@ -18,7 +23,7 @@ import std.mem;
 import std.string;
 import std.core;
 
-#define EXPECTED_VERSION 10
+#define EXPECTED_VERSION 11
 #define MAX_STRING_LENGTH 65535
 
 struct String {
@@ -89,6 +94,12 @@ if (parsedSize != fileSize) {
 ```
 
 ## `section.bin`
+
+### Version 78
+
+Version 78 keeps the binary layout of version 77. The `extraParagraphSpacing`
+byte becomes a mode (0 off, 1 extra, 2 half: `p + p { margin-top: .5em }`)
+instead of a bool, so earlier sections are rebuilt.
 
 ### Version 77
 
@@ -644,7 +655,7 @@ struct SectionBin {
 
     s32 fontId;
     float lineCompression;
-    bool extraParagraphSpacing;
+    u8 extraParagraphSpacing;  // 0 off, 1 extra, 2 half
     u8 paragraphIndentSpaces;
     u8 paragraphAlignment;
     u16 viewportWidth;

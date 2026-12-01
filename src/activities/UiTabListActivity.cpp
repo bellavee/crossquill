@@ -151,6 +151,15 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
     tabProps.contentInset.right = tabPillMaxPad;
   }
 
+  // Left-aligned tabs (Quire) start under the header title and mark the
+  // active tab with an underline only, focused or not, over no rule.
+  if (metrics.tabsLeftAligned) {
+    tabProps.layout = fui::TabBarLayout::ContentWidth;
+    tabProps.tabInset = fui::Insets{2, 0, 0, 0};
+    tabProps.contentInset = fui::Insets{2, 0, 2, 0};
+    tabProps.gap = static_cast<int16_t>(metrics.tabSpacing);
+  }
+
   // Legacy Lyra two-state treatment: with the selection on the tab band, the
   // band fills gray and the active tab is a solid pill; with the selection
   // down in the list, the band is plain and the active tab keeps a gray box
@@ -159,7 +168,20 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
   fui::StyleSet tabStyles;
   tabStyles.explicitlySet = true;
   tabStyles.normal.foreground = fui::Paint::solid(fui::Color::Black);
-  if (tabsFocused) {
+  if (metrics.tabsUnderline) {
+    // Underline tabs (CrossBind): plain band; the active tab is an underlined
+    // label, filled like a selected list row while the bar has focus.
+    const bool blackFill = metrics.listSelectionStyle == static_cast<int>(fui::SelectionStyle::InvertFill);
+    if (tabsFocused && !metrics.tabsLeftAligned) {
+      tabStyles.selected.background =
+          blackFill ? fui::Paint::solid(fui::Color::Black) : fui::Paint::dither(fui::Color::LightGray);
+      tabStyles.selected.foreground = fui::Paint::solid(blackFill ? fui::Color::White : fui::Color::Black);
+      tabStyles.selected.radius = screen.theme().listRowRadius;
+    } else {
+      tabStyles.selected.foreground = fui::Paint::solid(fui::Color::Black);
+      tabProps.selectedUnderline = 4;
+    }
+  } else if (tabsFocused) {
     tabStyles.selected.background = fui::Paint::solid(fui::Color::Black);
     tabStyles.selected.foreground = fui::Paint::solid(fui::Color::White);
     tabStyles.selected.radius = screen.theme().listRowRadius;
@@ -188,19 +210,21 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
                           contentTabRect.height};
   // Focused band wash is the Lyra treatment; legacy RoundedRaff keeps the
   // band plain in both states.
-  if (tabsFocused && !metrics.tabPillFullSlot) {
+  if (tabsFocused && !metrics.tabPillFullSlot && !metrics.tabsUnderline) {
     screen.target().fill(tabRect, fui::Paint::dither(fui::Color::LightGray));
   }
   // Leave space on both sides of the tab labels and selection highlights.
   // Draw the line below the tabs across the full background width.
-  const auto divider = static_cast<int16_t>(std::max(1, metrics.headerUnderlineSize));
+  const auto divider = static_cast<int16_t>(metrics.tabsLeftAligned ? 0 : std::max(1, metrics.headerUnderlineSize));
   const auto side = static_cast<int16_t>(metrics.contentSidePadding);
   const fui::Rect slotsRect{static_cast<int16_t>(contentTabRect.x + side), tabRect.y,
                             static_cast<int16_t>(contentTabRect.width - 2 * side),
                             static_cast<int16_t>(tabRect.height - divider)};
   tabProps.divider = false;
   fui::tabBar(screen.frame(), slotsRect, tabProps);
-  screen.target().fill(fui::Rect{tabRect.x, static_cast<int16_t>(tabRect.bottom() - divider), tabRect.width, divider},
-                       fui::Paint::solid(fui::Color::Black));
+  if (divider > 0) {
+    screen.target().fill(fui::Rect{tabRect.x, static_cast<int16_t>(tabRect.bottom() - divider), tabRect.width, divider},
+                         fui::Paint::solid(fui::Color::Black));
+  }
   screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
 }

@@ -102,6 +102,7 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   if (sdFontFamilyName[0] != '\0') {
     doc["sdFontFamilyName"] = sdFontFamilyName;
   }
+  doc["uiThemeRev"] = 3;  // see the uiTheme migration in fromJson()
   if (uiFontFamilyName[0] != '\0') {
     doc["uiFontFamilyName"] = uiFontFamilyName;
   }
@@ -213,7 +214,9 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   const auto indentSpaces = doc["paragraphIndentSpaces"];
   const bool hasSavedWidth = indentSpaces.is<int>();
   const int savedWidth = hasSavedWidth ? indentSpaces.as<int>() : 0;
-  paragraphIndentSpaces = migrateParagraphIndentSpaces(hasSavedWidth, savedWidth, extraParagraphSpacing != 0);
+  // Only "On" ever dropped first-line indents; "Half" spacing kept them.
+  paragraphIndentSpaces =
+      migrateParagraphIndentSpaces(hasSavedWidth, savedWidth, extraParagraphSpacing == PARAGRAPH_SPACING_EXTRA);
   if (!hasSavedWidth || savedWidth < 0 || savedWidth > 5) needsResave = true;
 
   // Older files stored one combined touch mode under "touchReaderControls":
@@ -235,6 +238,21 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     const uint8_t legacyValue =
         clamp(doc["sleepTimeout"] | (uint8_t)SLEEP_10_MIN, SLEEP_TIMEOUT_COUNT, (uint8_t)SLEEP_10_MIN);
     sleepTimeoutMinutes = sleepTimeoutEnumToMinutes(legacyValue);
+    needsResave = true;
+  }
+
+  // Theme indices moved twice in bellasekai builds: rev 1 (none stored) kept
+  // two CrossBind variants (4 gray, 5 black) and the cover grid at 6; rev 2
+  // merged the CrossBind pair and put the cover grid at 5; rev 3 adds Quire
+  // at 5 and moves the cover grid back to 6.
+  const int themeRev = doc["uiThemeRev"] | 1;
+  if (themeRev < 3) {
+    const uint8_t storedTheme = doc["uiTheme"] | uiTheme;
+    if (themeRev == 1 && storedTheme == 5) {
+      uiTheme = CROSSBIND;
+    } else if ((themeRev == 1 && storedTheme == 6) || (themeRev == 2 && storedTheme == 5)) {
+      uiTheme = COVER_GRID;
+    }
     needsResave = true;
   }
   // "lineSpacing" saves predate the 1.0 option: Tight/Normal/Wide/Extra Wide (0..3) become 1.1..1.45.
@@ -353,7 +371,7 @@ ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWid
   spec.lineCompression = getReaderLineCompression();
   spec.characterSpacing = getCharacterSpacing();
   spec.wordSpacingPercent = wordSpacing;
-  spec.extraParagraphSpacing = extraParagraphSpacing != 0;
+  spec.extraParagraphSpacing = extraParagraphSpacing;
   spec.paragraphIndentSpaces = paragraphIndentSpaces;
   spec.paragraphAlignment = paragraphAlignment;
   spec.viewportWidth = viewportWidth;

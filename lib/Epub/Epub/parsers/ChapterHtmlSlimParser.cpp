@@ -1486,6 +1486,9 @@ void ChapterHtmlSlimParser::finishTableRow() {
 void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char* name, const XML_Char** atts) {
   auto* self = static_cast<ChapterHtmlSlimParser*>(userData);
   if (self->stopRequested) return;
+  // `p + p`: only the first element opened after a sibling </p> is its adjacent sibling
+  const bool followsParagraph = self->lastClosedParagraphDepth == self->depth;
+  self->lastClosedParagraphDepth = -1;
   if (strcasecmp(name, "body") == 0) {
     // Case-insensitive to match ParagraphStreamer's tag matching (ProgressMapper). A case
     // mismatch here would leave visibleTextOffset at 0 for the whole section, so every page
@@ -2270,7 +2273,11 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       const auto accumulated =
           self->blockStyleStack.back().getCombinedBlockStyle(blockStyle, BlockStyle::CombineAxis::Horizontal);
       self->pushBlockStyle(accumulated);
-      self->startNewTextBlock(accumulated.withoutBottom());
+      BlockStyle paragraphStyle = accumulated.withoutBottom();
+      if (self->halfParagraphSpacing && followsParagraph && strcmp(name, "p") == 0) {
+        paragraphStyle.marginTop = static_cast<int16_t>(emSize / 2 + 0.5f);
+      }
+      self->startNewTextBlock(paragraphStyle);
       if (!self->currentTextBlock) {
         // OOM: layoutOom is latched; bail before the <li> marker path below
         // dereferences the missing block. parseStep() fails the build.
@@ -2850,6 +2857,10 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
   }
 
   self->depth -= 1;
+
+  if (self->halfParagraphSpacing && !insideSkippedSubtree && strcmp(name, "p") == 0) {
+    self->lastClosedParagraphDepth = self->depth;
+  }
 
   // The captured drop-cap letter waits for its block's layout.
   if (self->dropCap.spanDepth == self->depth) {

@@ -9,6 +9,8 @@
 
 #include <cstring>
 
+#include <functional>
+
 #include "ClippingStore.h"
 
 bool isBookCacheDirectoryName(const char* name) {
@@ -23,6 +25,33 @@ bool isBookCacheDirectoryName(const char* name) {
   return strncmp(name, EPUB_PREFIX, std::size(EPUB_PREFIX) - 1) == 0 ||
          strncmp(name, TXT_PREFIX, std::size(TXT_PREFIX) - 1) == 0 ||
          strncmp(name, XTC_PREFIX, std::size(XTC_PREFIX) - 1) == 0;
+}
+
+std::string bookThumbPath(const std::string& path, const int height) {
+  // Must match the cachePath expressions in Epub.h and Xtc.h.
+  const char* prefix = nullptr;
+  if (FsHelpers::hasEpubExtension(path)) {
+    prefix = "/.crosspoint/epub_";
+  } else if (FsHelpers::hasXtcExtension(path)) {
+    prefix = "/.crosspoint/xtc_";
+  } else {
+    return {};
+  }
+  return prefix + std::to_string(std::hash<std::string>{}(path)) + "/thumb_" + std::to_string(height) + ".bmp";
+}
+
+std::string bookCacheDir(const std::string& path) {
+  // Must match the cachePath expressions in Epub.cpp and Xtc.h; TXT and
+  // Markdown open through Epub, so they share its prefix.
+  const char* prefix = nullptr;
+  if (FsHelpers::hasReflowableBookExtension(path)) {
+    prefix = "/.crosspoint/epub_";
+  } else if (FsHelpers::hasXtcExtension(path)) {
+    prefix = "/.crosspoint/xtc_";
+  } else {
+    return {};
+  }
+  return prefix + std::to_string(std::hash<std::string>{}(path));
 }
 
 void clearBookCache(const std::string& path) {

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "components/UiAppHost.h"
+#include "components/media/cover-grid.h"
 
 class GfxRenderer;
 class MappedInputManager;
@@ -47,6 +48,11 @@ class EndOfBookOptions : private UiAppHost {
   static void listScreen(UiScreen& screen, void* user);
   static void onRowEvent(const freeink::ui::ActionEvent& event, void* user);
   void buildListScreen(UiScreen& screen);
+  // Cover-grid themes show the suggestions as a row of covers, like the library.
+  static freeink::ui::CoverGridItem gridItem(uint16_t index, void* user);
+  static bool gridCover(freeink::ui::DrawTarget& target, freeink::ui::Rect rect, const freeink::ui::CoverGridItem& item,
+                        uint16_t index, void* user);
+  void paintCoverCell(freeink::ui::Rect cover, int index) const;
 
   GfxRenderer& renderer;
   std::string folder;
@@ -64,6 +70,12 @@ class EndOfBookOptions : private UiAppHost {
   // for the row list, both at load time and every subsequent repaint.
   static constexpr size_t MAX_ROWS = MAX_SUGGESTIONS + 1;  // + the trailing "Home" row
   std::string rowLabels[MAX_ROWS];
+  // Cover-grid data, also built once in loadOnce(): author lines and cached
+  // thumb paths (empty when the book has no thumb at the grid's size).
+  bool coverGrid = false;
+  int coverHeight = 0;
+  std::string rowAuthors[MAX_SUGGESTIONS];
+  std::string rowCovers[MAX_SUGGESTIONS];
   freeink::ui::ListItem rowItems[MAX_ROWS]{};
   size_t rowCount = 0;
   void buildRowItems();

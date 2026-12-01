@@ -99,7 +99,10 @@ int SdCardFontManager::loadFamilyExtraSize(const SdCardFontFamilyInfo& family, G
   // happens to match a UI size) instead of double-loading the file.
   if (const int loadedId = getFontId(family.name, pointSize); loadedId != 0) return loadedId;
 
-  return loadFile(family, *file, renderer, fontId);
+  const int loadedId = loadFile(family, *file, renderer, fontId);
+  // A manager holding only extra sizes (the separate UI font) still owns a family.
+  if (loadedId != 0 && loadedFamilyName_.empty()) loadedFamilyName_ = family.name;
+  return loadedId;
 }
 
 bool SdCardFontManager::loadFamilyVariant(const SdCardFontFamilyInfo& family, GfxRenderer& renderer,
@@ -120,7 +123,11 @@ void SdCardFontManager::unloadFont(GfxRenderer& renderer, const int fontId) {
 }
 
 void SdCardFontManager::unloadAll(GfxRenderer& renderer) {
+  // Only this manager's fonts: the UI font and the reader font live in
+  // separate managers, and one reloading must not strip the other. Drop the
+  // UI fallbacks routed to each font before it is freed.
   for (auto& lf : loaded_) {
+    renderer.clearFallbacksTo(lf.fontId);
     renderer.removeFont(lf.fontId);
     delete lf.font;
   }

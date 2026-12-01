@@ -3,7 +3,12 @@
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
+#include <HalStorage.h>
 #include <I18n.h>
+#include <LibraryBuilder.h>
+#include <LibraryIndexFile.h>
+
+#include <algorithm>
 
 #include "CrossPointSettings.h"
 #include "ReaderUtils.h"
@@ -11,8 +16,10 @@
 // std::unique_ptr<Activity> members. Destroying that unique_ptr needs the complete type, so the
 // definition must be visible here.
 #include "activities/Activity.h"
+#include "components/BookCover.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/BookCacheUtils.h"
 #include "util/ButtonNavigator.h"
 #include "util/NextBookFinder.h"
 
@@ -20,11 +27,39 @@ namespace fui = freeink::ui;
 
 namespace {
 constexpr fui::ActionId ACTION_ROW = 1;
+// Label lines under a cover, as in the library grid.
+constexpr int COVER_LABEL_GAP = 6;
+constexpr int COVER_AUTHOR_GAP = -2;  // the UI font's line box carries enough leading
 
 // Display name without the file extension, mirroring the file browser rows
 std::string displayName(const std::string& filename) {
   const auto pos = filename.rfind('.');
   return filename.substr(0, pos);
+}
+
+// Titles and authors from the library index, the same text the Library shows.
+// Leaves both empty for a book the index does not hold (or with no index at all).
+void lookUpIndexText(const std::string* paths, const size_t count, std::string* titles, std::string* authors) {
+  library::LibraryIndexFile index;
+  if (count == 0 || !index.open(library::libraryIndexPath())) return;
+  library::BookIdentity identities[EndOfBookOptions::MAX_SUGGESTIONS];
+  uint16_t rows[EndOfBookOptions::MAX_SUGGESTIONS];
+  const size_t n = std::min(count, EndOfBookOptions::MAX_SUGGESTIONS);
+  for (size_t i = 0; i < n; i++) {
+    identities[i].pathHash = library::clixPathHash(paths[i].data(), paths[i].size());
+    identities[i].fileSize = 0;  // unknown: match on the path hash alone
+  }
+  if (!index.recentRowsFor(identities, n, rows)) return;
+  for (size_t i = 0; i < n; i++) {
+    if (rows[i] == 0xFFFF) continue;
+    const uint16_t ordinal = index.ordinalForRow(library::SortOrder::RecentAsc, rows[i]);
+    library::ClixRecord record;
+    if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readTitle(record, titles[i])) {
+      titles[i].clear();
+      continue;
+    }
+    if (!index.readAuthor(record, authors[i])) authors[i].clear();
+  }
 }
 }  // namespace
 
@@ -53,9 +88,24 @@ void EndOfBookOptions::loadOnce(const std::string& currentBookPath) {
 // once here since names never changes after loadOnce() completes.
 void EndOfBookOptions::buildRowItems() {
   rowCount = 0;
+  // Titles are read into rowLabels first; a book without one falls back to its filename.
+  std::string paths[MAX_SUGGESTIONS];
+  const size_t suggestionCount = std::min(names.size(), MAX_SUGGESTIONS);
+  for (auto& label : rowLabels) label.clear();
+  for (auto& author : rowAuthors) author.clear();
+  for (size_t i = 0; i < suggestionCount; i++) paths[i] = fullPath(i);
+  lookUpIndexText(paths, suggestionCount, rowLabels, rowAuthors);
+  // Covers only where a thumb at the grid's size already exists; nothing is
+  // generated here, the same as the library grid.
+  coverGrid = UITheme::getInstance().getMetrics().libraryCoverGrid;
+  coverHeight = coverGrid ? UITheme::getInstance().libraryCoverHeight(renderer) : 0;
+  for (size_t i = 0; i < suggestionCount; i++) {
+    rowCovers[i] = coverGrid ? bookThumbPath(paths[i], coverHeight) : std::string();
+    if (!rowCovers[i].empty() && !Storage.exists(rowCovers[i].c_str())) rowCovers[i].clear();
+  }
   for (const auto& name : names) {
     if (rowCount >= MAX_ROWS) break;
-    rowLabels[rowCount] = displayName(name);
+    if (rowLabels[rowCount].empty()) rowLabels[rowCount] = displayName(name);
     fui::ListItem item;
     item.label = rowLabels[rowCount].c_str();
     item.actionValue = static_cast<int16_t>(rowCount);
@@ -168,15 +218,91 @@ void EndOfBookOptions::buildListScreen(UiScreen& screen) {
       static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height) + metrics.verticalSpacing),
       static_cast<int16_t>(safe.x)});
 
+  const int selected = selector.load(std::memory_order_relaxed);
+  const int bookCount = static_cast<int>(names.size());
+  int firstListRow = 0;
+  if (coverGrid && coverHeight > 0) {
+    // One row of covers in the library grid's slots (three columns, the
+    // library's cover size), with the title and author under each cover.
+    constexpr int FRAME_ROOM = 4;  // the selection frame drawn around a cover
+    const int coverW = coverHeight * UITheme::COVER_ASPECT_WIDTH / UITheme::COVER_ASPECT_HEIGHT;
+    const int rowHeight = coverHeight + COVER_LABEL_GAP + renderer.getLineHeight(UI_10_FONT_ID) + COVER_AUTHOR_GAP +
+                          renderer.getLineHeight(SMALL_FONT_ID);
+    const fui::Rect band = screen.takeTop(static_cast<int16_t>(FRAME_ROOM + rowHeight + metrics.verticalSpacing));
+    const fui::Rect frameRect = screen.frame().screen();
+    const int side = metrics.contentSidePadding;
+    const fui::Rect rect{static_cast<int16_t>(frameRect.x + side), static_cast<int16_t>(band.y + FRAME_ROOM),
+                         static_cast<int16_t>(frameRect.width - 2 * side), static_cast<int16_t>(rowHeight)};
+    fui::CoverGridProps grid;
+    grid.itemProvider = &EndOfBookOptions::gridItem;
+    grid.itemProviderUserData = this;
+    grid.coverPainter = &EndOfBookOptions::gridCover;
+    grid.coverPainterUserData = this;
+    grid.count = static_cast<uint16_t>(bookCount);
+    grid.selectedIndex = static_cast<int16_t>(selected < bookCount ? selected : -1);
+    grid.action = ACTION_ROW;
+    grid.inputMask = fui::InputTouch;  // physical buttons stay in handleMenuInput()
+    // The painter draws the cover, its label and the selection.
+    grid.cellStyles = fui::plainStyles();
+    grid.columns = static_cast<uint8_t>(MAX_SUGGESTIONS);
+    grid.columnLayout = fui::CoverGridColumnLayout::EqualWidth;
+    grid.cellInset = fui::Insets{};
+    grid.scrollIndicator = false;
+    grid.coverSize = fui::Size{static_cast<int16_t>(coverW), static_cast<int16_t>(coverHeight)};
+    grid.rowHeight = static_cast<int16_t>(rowHeight);
+    grid.gap = static_cast<int16_t>(metrics.tabSpacing);
+    grid.rowGap = 0;
+    grid.labelHeight = 0;
+    grid.minTouchSize = screen.theme().minTouchSize;
+    fui::coverGrid(screen.frame(), rect, grid);
+    firstListRow = bookCount;  // only the Home row stays a list row
+  }
+
   // rowLabels/rowItems were built once in loadOnce() (see buildRowItems())
   // and reused here on every repaint.
   fui::ListProps props;
-  props.items = rowItems;
-  props.count = static_cast<uint16_t>(rowCount);
-  props.selectedIndex = static_cast<int16_t>(selector.load(std::memory_order_relaxed));
+  props.items = rowItems + firstListRow;
+  props.count = static_cast<uint16_t>(rowCount - firstListRow);
+  props.selectedIndex = static_cast<int16_t>(selected >= firstListRow ? selected - firstListRow : -1);
   props.action = ACTION_ROW;
   props.inputMask = fui::InputTouch;  // physical buttons stay in handleMenuInput()
   screen.list(props);
+}
+
+fui::CoverGridItem EndOfBookOptions::gridItem(const uint16_t index, void*) {
+  // No title: the painter draws its own label under the cover.
+  return fui::coverGridItem(nullptr, index);
+}
+
+bool EndOfBookOptions::gridCover(fui::DrawTarget&, const fui::Rect rect, const fui::CoverGridItem&,
+                                 const uint16_t index, void* user) {
+  static_cast<const EndOfBookOptions*>(user)->paintCoverCell(rect, index);
+  return true;
+}
+
+// Same cell as the library grid: the cover (or type tile), a frame around the
+// selected one, and the title and author lines under it.
+void EndOfBookOptions::paintCoverCell(const fui::Rect cover, const int index) const {
+  if (index < 0 || index >= static_cast<int>(std::min(names.size(), MAX_SUGGESTIONS))) return;
+  const std::string& title = rowLabels[index];
+  const std::string& author = rowAuthors[index];
+  const int radius = UITheme::getInstance().getMetrics().controlRadius;
+  book_cover::draw(renderer, cover, rowCovers[index], title, author, radius);
+
+  if (index == selector.load(std::memory_order_relaxed)) {
+    constexpr int FRAME_GAP = 4;
+    constexpr int FRAME_WIDTH = 3;
+    renderer.drawRoundedRect(cover.x - FRAME_GAP, cover.y - FRAME_GAP, cover.width + 2 * FRAME_GAP,
+                             cover.height + 2 * FRAME_GAP, FRAME_WIDTH, radius, true);
+  }
+
+  const int titleY = cover.y + cover.height + COVER_LABEL_GAP;
+  const std::string label = renderer.truncatedText(UI_10_FONT_ID, title.c_str(), cover.width);
+  renderer.drawText(UI_10_FONT_ID, cover.x, titleY, label.c_str(), true);
+  if (author.empty()) return;
+  const int authorY = titleY + renderer.getLineHeight(UI_10_FONT_ID) + COVER_AUTHOR_GAP;
+  const std::string byline = renderer.truncatedText(SMALL_FONT_ID, author.c_str(), cover.width);
+  renderer.drawText(SMALL_FONT_ID, cover.x, authorY, byline.c_str(), true);
 }
 
 void EndOfBookOptions::render(GfxRenderer& renderer, const MappedInputManager& input) {

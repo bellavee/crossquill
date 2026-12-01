@@ -22,6 +22,7 @@
 #include "activities/RenderLock.h"
 #include "sync/ReadingSessionLog.h"
 #include "util/PluginEvents.h"
+#include "util/ReadingStats.h"
 
 ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                                std::string bookPath, const bool allowFastInitialRefresh)
@@ -116,6 +117,8 @@ void ReaderActivity::onExit() {
   // Flush BEFORE the ReaderExit event: the session's final progress must be
   // durable before a subscriber can act on the exit notification.
   flushReaderSession();
+  // Lists (the Quire library grid) draw this instead of opening each book.
+  reading_stats::recordBookPercent(bookPath, getScreenshotInfo().progressPercent);
 
   if (pluginevents::anySubscriber(pluginevents::Event::ReaderExit)) {
     const ScreenshotInfo info = getScreenshotInfo();
@@ -142,6 +145,8 @@ void ReaderActivity::flushReaderSession() {
     readerSession.reset();
     return;
   }
+  // The on-device stats take every counted session, plugin subscriber or not.
+  reading_stats::recordSession(readerSession.startTime(), readerSession.durationSeconds());
 
   // The history uses the id progress sync uses, so the server files a session under the same book.
   // Plugins always receive the binary id; hash the file only when one of the two needs it.

@@ -39,7 +39,8 @@ class SdCardFontManager {
   // Unload and unregister one font loaded by loadFamilyVariant.
   void unloadFont(GfxRenderer& renderer, int fontId);
 
-  // Unload everything, unregister from renderer.
+  // Unload this manager's fonts, unregister them and the UI fallbacks routed
+  // to them from the renderer. Fonts of other managers are untouched.
   void unloadAll(GfxRenderer& renderer);
 
   // Look up the loaded font at pointSize (0 selects the reader size).

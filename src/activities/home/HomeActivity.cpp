@@ -26,17 +26,14 @@
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/BookCacheUtils.h"
 #include "util/BookProgress.h"
+#include "util/ReadingStatus.h"
+
+bool HomeActivity::compactMenu() { return UITheme::getInstance().getMetrics().homeCompactMenu; }
 
 int HomeActivity::getMenuItemCount() const {
-  int count = 4;  // File Browser, Library, File transfer, Settings
-  if (!recentBooks.empty()) {
-    count += recentBooks.size();
-  }
-  if (slotItem() != HomeMenuItem::NONE) {
-    count++;
-  }
-  return count;
+  return static_cast<int>(recentBooks.size() + menuOrder(slotItem(), compactMenu()).size());
 }
 
 void HomeActivity::loadRecentBooks(int maxBooks) {
@@ -256,6 +253,32 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
     progress++;
   }
 
+  // The library grid never generates covers while browsing; it shows a cover
+  // only where a thumb at its exact size exists. Make that thumb here for the
+  // books on the home screen (already opened, so their metadata cache loads
+  // without a rebuild), once per book.
+  const int libraryCoverHeight = UITheme::getInstance().libraryCoverHeight(renderer);
+  if (libraryCoverHeight > 0 && !coverGridUi) {
+    for (const RecentBook& book : recentBooks) {
+      const std::string thumb = bookThumbPath(book.path, libraryCoverHeight);
+      if (thumb.empty() || Storage.exists(thumb.c_str())) continue;
+      if (!showingLoading) {
+        showingLoading = true;
+        popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+      }
+      // Parser objects exceed the stack budget; one lives at a time.
+      if (FsHelpers::hasEpubExtension(book.path)) {
+        auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
+        if (epub && epub->load(false, true)) epub->generateThumbBmp(libraryCoverHeight);
+      } else {
+        auto xtc = makeUniqueNoThrow<Xtc>(book.path, "/.crosspoint");
+        if (xtc && xtc->load()) xtc->generateThumbBmp(libraryCoverHeight);
+      }
+    }
+    // Repaint over the popup.
+    if (showingLoading) requestUpdate();
+  }
+
   recentsLoaded = true;
   recentsLoading = false;
 }
@@ -277,6 +300,7 @@ void HomeActivity::onEnter() {
   }
   loadRecentBooks(coverGridUi ? CoverGridHomeUi::MAX_BOOKS : metrics.homeRecentBooksCount);
   hasContinueReading = !recentBooks.empty();
+  if (GUI.usesReadingStatus()) reading_status::load(hasContinueReading ? recentBooks[0].path : std::string());
   if (coverGridUi) {
     fillCoverGridFromLibrary();
     resolveGridCoverPaths();
@@ -292,7 +316,9 @@ void HomeActivity::onEnter() {
   }
 
   const auto base = static_cast<int>(recentBooks.size());
-  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem, slotItem());
+  selectorIndex = initialMenuItem == HomeMenuItem::NONE
+                      ? 0
+                      : base + menuItemToIndex(initialMenuItem, slotItem(), compactMenu());
 
   // Trigger first update
   requestUpdate();
@@ -348,34 +374,19 @@ void HomeActivity::loop() {
   const int menuCount = getMenuItemCount();
   const auto& metrics = UITheme::getInstance().getMetrics();
 
+  if (morePopup.handleInput(mappedInput, [this] { requestUpdate(); })) return;
+  if (metrics.homeDirectButtons) {
+    loopDirectButtons();
+    return;
+  }
+
   auto activateSelection = [this] {
     if (selectorIndex < recentBooks.size()) {
       onRecentBookSelected(recentBooks[selectorIndex].path);
       return;
     }
     const int menuIndex = selectorIndex - static_cast<int>(recentBooks.size());
-    switch (indexToMenuItem(menuIndex, slotItem())) {
-      case HomeMenuItem::FILE_BROWSER:
-        onFileBrowserOpen();
-        break;
-      case HomeMenuItem::LIBRARY:
-        onLibraryOpen();
-        break;
-      case HomeMenuItem::PLUGINS:
-        onPluginsOpen();
-        break;
-      case HomeMenuItem::OPDS_BROWSER:
-        onOpdsBrowserOpen();
-        break;
-      case HomeMenuItem::FILE_TRANSFER:
-        onFileTransferOpen();
-        break;
-      case HomeMenuItem::SETTINGS_MENU:
-        onSettingsOpen();
-        break;
-      default:
-        break;
-    }
+    openMenuItem(indexToMenuItem(menuIndex, slotItem(), compactMenu()));
   };
 
   // Cover grid home splits navigation by button group (see below); the flat
@@ -581,29 +592,103 @@ void HomeActivity::render(RenderLock&&) {
   // Record the tile rect so storeCoverBuffer (called from the theme) knows
   // which sub-region of the framebuffer to snapshot. ~16 KB in Portrait
   // instead of the 48 KB full framebuffer the previous bind captured.
-  coverRectX = content.x;
-  coverRectY = metrics.homeTopPadding;
-  coverRectW = content.width;
-  coverRectH = metrics.homeCoverTileHeight;
+  {
+    const Rect snapshot = GUI.homeCoverSnapshotRect(
+        renderer, Rect{content.x, metrics.homeTopPadding, content.width, metrics.homeCoverTileHeight});
+    coverRectX = snapshot.x;
+    coverRectY = snapshot.y;
+    coverRectW = snapshot.width;
+    coverRectH = snapshot.height;
+  }
 
   GUI.drawRecentBookCover(renderer, Rect{content.x, metrics.homeTopPadding, content.width, metrics.homeCoverTileHeight},
                           recentBooks, selectorIndex, coverRendered, coverBufferStored, bufferRestored,
                           std::bind(&HomeActivity::storeCoverBuffer, this), continueReadingProgress);
 
-  // Build menu items dynamically
-  std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_LIBRARY), tr(STR_FILE_TRANSFER),
-                                        tr(STR_SETTINGS_TITLE)};
-  std::vector<UIIcon> menuIcons = {Folder, Library, Transfer, Settings};
+  if (metrics.homeDirectButtons) {
+    if (morePopup.isActive()) {
+      const auto popupLabels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+      GUI.drawButtonHints(renderer, popupLabels.btn1, popupLabels.btn2, popupLabels.btn3, popupLabels.btn4);
+      morePopup.render(renderer);
+    } else {
+      const char* resume = nullptr;
+      const auto labels = directButtonLabels(resume);
+      const char* slots[] = {labels.btn1, labels.btn2, labels.btn3, labels.btn4};
+      int primary = -1;
+      for (int i = 0; i < 4; ++i) {
+        if (slots[i] == resume && resume[0] != '\0') primary = i;
+      }
+      GUI.drawButtonHintsPrimary(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, primary);
+    }
+  } else {
+    renderMenu(content, pageHeight);
+  }
 
-  if (slotItem() != HomeMenuItem::NONE) {
-    menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
-    menuIcons.insert(menuIcons.begin() + 2, hasPlugins ? Plugins : Book);
+  renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+
+  firstRenderDone = true;
+  if (!recentsLoaded && !recentsLoading) {
+    recentsLoading = true;
+    const int themeThumbHeight = GUI.homeCoverThumbHeight(renderer);
+    loadRecentCovers(themeThumbHeight > 0 ? themeThumbHeight : metrics.homeCoverHeight);
+  }
+}
+
+void HomeActivity::renderMenu(const Rect& content, const int pageHeight) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  // Build menu items dynamically
+  std::vector<const char*> menuItems;
+  std::vector<UIIcon> menuIcons;
+  int binderyRow = -1;
+  for (const HomeMenuItem item : menuOrder(slotItem(), compactMenu())) {
+    switch (item) {
+      case HomeMenuItem::FILE_BROWSER:
+        menuItems.push_back(tr(STR_BROWSE_FILES));
+        menuIcons.push_back(Folder);
+        break;
+      case HomeMenuItem::LIBRARY:
+        menuItems.push_back(tr(STR_LIBRARY));
+        menuIcons.push_back(Library);
+        break;
+      case HomeMenuItem::BINDERY:
+        binderyRow = static_cast<int>(menuItems.size());
+        menuItems.push_back(tr(STR_BINDERY));
+        menuIcons.push_back(Wifi);
+        break;
+      case HomeMenuItem::PLUGINS:
+        menuItems.push_back(tr(STR_PLUGINS));
+        menuIcons.push_back(Plugins);
+        break;
+      case HomeMenuItem::OPDS_BROWSER:
+        menuItems.push_back(tr(STR_OPDS_BROWSER));
+        menuIcons.push_back(Book);
+        break;
+      case HomeMenuItem::FILE_TRANSFER:
+        menuItems.push_back(tr(STR_FILE_TRANSFER));
+        menuIcons.push_back(Transfer);
+        break;
+      case HomeMenuItem::SETTINGS_MENU:
+        menuItems.push_back(tr(STR_SETTINGS_TITLE));
+        menuIcons.push_back(Settings);
+        break;
+      default:
+        break;
+    }
   }
 
   if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
     // Insert Continue Reading at the top if enabled in theme
     menuItems.insert(menuItems.begin(), tr(STR_CONTINUE_READING));
     menuIcons.insert(menuIcons.begin(), Book);
+    if (binderyRow >= 0) binderyRow++;
+  }
+
+  // Book count beside Bindery, from the last finished library sync.
+  std::string binderyValue;
+  if (GUI.usesReadingStatus() && reading_status::current().libraryBooks >= 0) {
+    char text[24];
+    snprintf(text, sizeof(text), tr(STR_HOME_BOOKS_FORMAT), reading_status::current().libraryBooks);
+    binderyValue = text;
   }
 
   GUI.drawButtonMenu(
@@ -614,20 +699,105 @@ void HomeActivity::render(RenderLock&&) {
       static_cast<int>(menuItems.size()),
       metrics.homeContinueReadingInMenu ? selectorIndex : selectorIndex - recentBooks.size(),
       [&menuItems](int index) { return std::string(menuItems[index]); },
-      [&menuIcons](int index) { return menuIcons[index]; });
+      [&menuIcons](int index) { return menuIcons[index]; },
+      [&binderyValue, binderyRow](int index) { return index == binderyRow ? binderyValue : std::string(); });
 
   const auto labels = mappedInput.mapLabels(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT), tr(STR_DIR_UP),
                                             tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+}
 
-  renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
-
-  firstRenderDone = true;
-  if (!recentsLoaded && !recentsLoading) {
-    recentsLoading = true;
-    const int themeThumbHeight = GUI.homeCoverThumbHeight(renderer);
-    loadRecentCovers(themeThumbHeight > 0 ? themeThumbHeight : metrics.homeCoverHeight);
+void HomeActivity::openMenuItem(const HomeMenuItem item) {
+  switch (item) {
+    case HomeMenuItem::FILE_BROWSER:
+      onFileBrowserOpen();
+      break;
+    case HomeMenuItem::LIBRARY:
+      onLibraryOpen();
+      break;
+    case HomeMenuItem::BINDERY:
+      onBinderyOpen();
+      break;
+    case HomeMenuItem::PLUGINS:
+      onPluginsOpen();
+      break;
+    case HomeMenuItem::OPDS_BROWSER:
+      onOpdsBrowserOpen();
+      break;
+    case HomeMenuItem::FILE_TRANSFER:
+      onFileTransferOpen();
+      break;
+    case HomeMenuItem::SETTINGS_MENU:
+      onSettingsOpen();
+      break;
+    default:
+      break;
   }
+}
+
+MappedInputManager::Labels HomeActivity::directButtonLabels(const char*& resume) const {
+  resume = hasContinueReading ? tr(STR_RESUME) : "";
+  return mappedInput.mapLabels(resume, tr(STR_LIBRARY), tr(STR_BINDERY), tr(STR_SETTINGS_TITLE));
+}
+
+void HomeActivity::loopDirectButtons() {
+  using Button = MappedInputManager::Button;
+  const auto resumeBook = [this] {
+    if (hasContinueReading && !recentBooks.empty()) onRecentBookSelected(recentBooks[0].path);
+  };
+  if (mappedInput.wasReleased(Button::Back)) return resumeBook();
+  if (mappedInput.wasReleased(Button::Confirm)) return onLibraryOpen();
+  if (mappedInput.wasReleased(Button::Left)) return onBinderyOpen();
+  if (mappedInput.wasReleased(Button::Right)) return onSettingsOpen();
+  if (mappedInput.wasReleased(Button::Up) || mappedInput.wasReleased(Button::Down) ||
+      mappedInput.wasSwipe() == MappedInputManager::SwipeDir::Up) {
+    return openMoreMenu();
+  }
+
+  // Touch: the hint band, one quarter per button in the order drawn.
+  const int pageWidth = renderer.getScreenWidth();
+  const int pageHeight = renderer.getScreenHeight();
+  const int bandHeight = UITheme::getInstance().getMetrics().buttonHintsHeight;
+  int column = -1;
+  if (mappedInput.colTouch(column, 0, pageWidth / 4, 4, pageHeight - bandHeight, pageHeight) !=
+      MappedInputManager::RowTouch::Tap) {
+    return;
+  }
+  const char* resume = nullptr;
+  const auto labels = directButtonLabels(resume);
+  const char* tapped = column == 0 ? labels.btn1 : column == 1 ? labels.btn2 : column == 2 ? labels.btn3 : labels.btn4;
+  haptic_feedback::touchAction();
+  if (tapped == resume) {
+    resumeBook();
+  } else if (tapped == tr(STR_LIBRARY)) {
+    onLibraryOpen();
+  } else if (tapped == tr(STR_BINDERY)) {
+    onBinderyOpen();
+  } else if (tapped == tr(STR_SETTINGS_TITLE)) {
+    onSettingsOpen();
+  }
+}
+
+// What the front buttons leave out: the file browser, the library slot
+// (Plugins or OPDS) and File Transfer.
+void HomeActivity::openMoreMenu() {
+  moreItems.clear();
+  std::vector<std::string> options;
+  options.reserve(3);
+  moreItems.reserve(3);
+  options.emplace_back(tr(STR_BROWSE_FILES));
+  moreItems.push_back(HomeMenuItem::FILE_BROWSER);
+  if (slotItem() != HomeMenuItem::NONE) {
+    options.emplace_back(hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
+    moreItems.push_back(slotItem());
+  }
+  options.emplace_back(tr(STR_FILE_TRANSFER));
+  moreItems.push_back(HomeMenuItem::FILE_TRANSFER);
+  morePopup.show(StrId::STR_MORE, options, 0, [this](const int index) {
+    if (index >= 0 && index < static_cast<int>(moreItems.size())) openMenuItem(moreItems[static_cast<size_t>(index)]);
+  });
+  morePopup.setMenuLayout();
+  requestUpdate();
 }
 
 void HomeActivity::onRecentBookSelected(const std::string& path) { activityManager.goToReader(path); }
@@ -642,4 +812,5 @@ void HomeActivity::onFileTransferOpen() { activityManager.goToFileTransfer(); }
 
 void HomeActivity::onOpdsBrowserOpen() { activityManager.goToBrowser(); }
 
+void HomeActivity::onBinderyOpen() { activityManager.goToBindery(); }
 void HomeActivity::onPluginsOpen() { activityManager.goToPlugins(); }

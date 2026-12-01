@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <functional>
 #include <vector>
 
@@ -6,6 +7,7 @@
 #include "RecentBooksStore.h"
 #include "activities/Activity.h"
 #include "components/CoverGridHomeUi.h"
+#include "components/OptionPopup.h"
 #include "util/ButtonNavigator.h"
 
 struct Rect;
@@ -45,42 +47,57 @@ class HomeActivity final : public Activity {
   const HomeMenuItem initialMenuItem;
   const bool cleanInitialRefresh;
 
-  // Convert HomeMenuItem to menu index (used in onEnter)
-  static int menuItemToIndex(HomeMenuItem item, HomeMenuItem slot) {
-    int i = 0;
-    if (item == HomeMenuItem::FILE_BROWSER) return i;
-    ++i;
-    if (item == HomeMenuItem::LIBRARY) return i;
-    ++i;
-    if (slot != HomeMenuItem::NONE && item == slot) return i;
-    if (item == HomeMenuItem::PLUGINS) return 0;
-    if (slot != HomeMenuItem::NONE) ++i;
-    // File Transfer also opens the OPDS browser, so it returns there without its slot.
-    if (item == HomeMenuItem::FILE_TRANSFER || item == HomeMenuItem::OPDS_BROWSER) return i;
-    ++i;
-    if (item == HomeMenuItem::SETTINGS_MENU) return i;
+  // Menu rows below the recent books, in display order. Compact themes drop
+  // the library slot and File Transfer.
+  static std::vector<HomeMenuItem> menuOrder(HomeMenuItem slot, bool compact) {
+    std::vector<HomeMenuItem> items = {HomeMenuItem::FILE_BROWSER, HomeMenuItem::LIBRARY, HomeMenuItem::BINDERY};
+    if (!compact) {
+      if (slot != HomeMenuItem::NONE) items.push_back(slot);
+      items.push_back(HomeMenuItem::FILE_TRANSFER);
+    }
+    items.push_back(HomeMenuItem::SETTINGS_MENU);
+    return items;
+  }
+
+  // Convert HomeMenuItem to menu index (used in onEnter); a hidden item maps to the first row.
+  static int menuItemToIndex(HomeMenuItem item, HomeMenuItem slot, bool compact) {
+    const auto items = menuOrder(slot, compact);
+    const auto it = std::find(items.begin(), items.end(), item);
+    if (it != items.end()) return static_cast<int>(it - items.begin());
+    if (item == HomeMenuItem::OPDS_BROWSER && !compact) {
+      const auto ft = std::find(items.begin(), items.end(), HomeMenuItem::FILE_TRANSFER);
+      if (ft != items.end()) return static_cast<int>(ft - items.begin());
+    }
     return 0;
   }
 
   // Convert menu index to HomeMenuItem (used in loop)
-  static HomeMenuItem indexToMenuItem(int idx, HomeMenuItem slot) {
-    int i = 0;
-    if (idx == i++) return HomeMenuItem::FILE_BROWSER;
-    if (idx == i++) return HomeMenuItem::LIBRARY;
-    if (slot != HomeMenuItem::NONE && idx == i++) return slot;
-    if (idx == i++) return HomeMenuItem::FILE_TRANSFER;
-    if (idx == i) return HomeMenuItem::SETTINGS_MENU;
-    return HomeMenuItem::NONE;
+  static HomeMenuItem indexToMenuItem(int idx, HomeMenuItem slot, bool compact) {
+    const auto items = menuOrder(slot, compact);
+    return idx >= 0 && idx < static_cast<int>(items.size()) ? items[idx] : HomeMenuItem::NONE;
   }
+  static bool compactMenu();
   void onRecentBookSelected(const std::string& path);
   void onFileBrowserOpen();
   void onLibraryOpen();
   void onSettingsOpen();
   void onFileTransferOpen();
   void onOpdsBrowserOpen();
+  void onBinderyOpen();
   void onPluginsOpen();
+  void openMenuItem(HomeMenuItem item);
+
+  // Direct-button home (metrics.homeDirectButtons): no cursor, the front
+  // buttons are the menu and the side buttons open the rest in a popup.
+  OptionPopup morePopup;
+  std::vector<HomeMenuItem> moreItems;
+  void loopDirectButtons();
+  void openMoreMenu();
+  // The four front-button actions in Back, Confirm, Left, Right order.
+  MappedInputManager::Labels directButtonLabels(const char*& resume) const;
 
   int getMenuItemCount() const;
+  void renderMenu(const Rect& content, int pageHeight);
   bool storeCoverBuffer();    // Store frame buffer for cover image
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
   void freeCoverBuffer();     // Free the stored cover buffer

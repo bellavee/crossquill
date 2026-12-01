@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <functional>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
+#include "fontIds.h"
 
 // Modal option picker drawn over the current screen (no clear) via
 // fui::optionDialog. Touch hit-testing is the SDK's InteractionBuffer: each
@@ -238,8 +240,39 @@ class OptionPopup {
     props.styles.focused = props.styles.normal;
     props.styles.active = props.styles.normal;
     props.styles.disabled = props.styles.normal;
+    if (metrics.optionPopupSmallLabels) props.buttonText.font = fui::GfxRendererTarget::FONT_SMALL;
     props.buttonHeight =
-        fui::clampI16(target.lineHeight(fui::GfxRendererTarget::FONT_BODY) + metrics.optionPopupSelectionVPadding * 2);
+        fui::clampI16(target.lineHeight(props.buttonText.font) + metrics.optionPopupSelectionVPadding * 2);
+
+    // Formal two-choice dialog (Quire): a caps caption, the subject in the
+    // serif, left-aligned text and the two choices side by side, over a
+    // dimmed screen. Captions in scripts with diacritics keep their case.
+    const bool formal =
+        metrics.dialogFormal && !menuLayout && totalOptions == 2 && (!title.empty() || !headline.empty());
+    std::string caption;
+    if (formal) {
+      caption = title;
+      if (std::none_of(caption.begin(), caption.end(),
+                       [](const char c) { return static_cast<unsigned char>(c) >= 0x80; })) {
+        for (auto& c : caption) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+      }
+      target.setFont(fui::GfxRendererTarget::FONT_TITLE, SERIF_12_FONT_ID);
+      props.title = caption.empty() ? nullptr : caption.c_str();
+      props.titleText.font = fui::GfxRendererTarget::FONT_LABEL;
+      props.titleText.bold = false;
+      props.titleText.align = fui::TextAlign::Left;
+      props.headlineText.font = fui::GfxRendererTarget::FONT_TITLE;
+      props.headlineText.align = fui::TextAlign::Left;
+      props.messageText.align = fui::TextAlign::Left;
+      props.verticalOptions = false;
+      props.dimBackground = true;
+      props.buttonHeight = 52;
+      props.buttonStyles = fui::defaultButtonStyles();
+      props.buttonStyles.normal.border = fui::Paint::solid(fui::Color::Black);
+      props.buttonStyles.normal.borderWidth = 2;
+      props.buttonStyles.focused = props.buttonStyles.selected;
+      fui::setStyleRadius(props.buttonStyles, static_cast<uint8_t>(metrics.popupCornerRadius));
+    }
 
     // Fixed fraction of the screen, clamped by the theme's side margins; the
     // old max-text-width sizing is gone, long labels wrap inside the buttons.
@@ -247,7 +280,8 @@ class OptionPopup {
     const fui::Rect screen{fui::clampI16(safe.x), fui::clampI16(safe.y), fui::clampI16(safe.width),
                            fui::clampI16(safe.height)};
     const int16_t width =
-        fui::clampI16(std::min<int>(screen.width * 3 / 4, screen.width - metrics.optionPopupDialogSideMargin * 2));
+        formal ? fui::clampI16(screen.width - 64)
+               : fui::clampI16(std::min<int>(screen.width * 3 / 4, screen.width - metrics.optionPopupDialogSideMargin * 2));
     const int singleOptionHeight = fui::optionDialogHeight(target, props, width);
     const int maxHeight = screen.height - metrics.optionPopupDialogSideMargin * 2;
     const int visibleCount = std::clamp(1 + (maxHeight - singleOptionHeight) / (props.buttonHeight + props.gap), 1,
@@ -296,6 +330,10 @@ class OptionPopup {
   bool isActive() const { return active; }
   const char* optionLabel(int index) const { return ownedStrings[index].c_str(); }
 
+  // Call after show(): the options are places to go, not answers, so they
+  // stay in one column even when there are two.
+  void setMenuLayout() { menuLayout = true; }
+
   // Close without firing the callback (the surface under the popup is going
   // away, e.g. its host screen closes from outside the popup's own input).
   void dismiss() {
@@ -326,6 +364,7 @@ class OptionPopup {
     followSelection = true;
     onSelectCallback = std::move(onSelect);
     message.clear();
+    menuLayout = false;
     uiReady = false;
     active = count > 0;
   }
@@ -334,6 +373,7 @@ class OptionPopup {
   std::string title;
   std::string headline;
   std::string message;
+  bool menuLayout = false;
   std::vector<std::string> ownedStrings;
   std::atomic<int> selectedIndex{0};
   // Only rendering moves the viewport; input queues scroll/follow requests.

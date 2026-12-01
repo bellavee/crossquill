@@ -114,8 +114,8 @@ EpdFontFamily notosans18FontFamily(18, &notosans18RegularFont, &notosans18BoldFo
 // Boards with a UI scale draw the UI faces from 2-bit data. A 1.5x board has
 // the faces at their drawn sizes (12, 15 and 18 pt); another scale gets the
 // 8, 10 and 12 pt faces scaled at runtime (GfxRenderer::insertUiFont).
-// Unscaled boards keep the 1-bit faces; the faces a build does not pick are
-// dropped by the linker.
+// Unscaled boards keep bellasekai's 1-bit Noto Sans UI faces; the faces a build
+// does not pick are dropped by the linker.
 #include <builtinFonts/ubuntu_10_bold_2bit.h>
 #include <builtinFonts/ubuntu_10_regular_2bit.h>
 #include <builtinFonts/ubuntu_12_bold_2bit.h>
@@ -128,19 +128,29 @@ EpdFontFamily notosans18FontFamily(18, &notosans18RegularFont, &notosans18BoldFo
 constexpr bool kScaledUi = BoardConfig::DEFAULT_DEVICE.uiScale != 1.0f;
 constexpr bool kNativeUiFaces = BoardConfig::DEFAULT_DEVICE.uiScale == 1.5f;
 
-EpdFont smallFont(kNativeUiFaces ? &ubuntu_12_regular_2bit : kScaledUi ? &ubuntu_8_regular_2bit : &ubuntu_8_regular);
+EpdFont smallFont(kNativeUiFaces ? &ubuntu_12_regular_2bit : kScaledUi ? &ubuntu_8_regular_2bit : &notosansui_8_regular);
 EpdFontFamily smallFontFamily(kNativeUiFaces ? 12 : 8, &smallFont);
+
+// Serif UI faces for the CrossBind / Quire themes. The 10 and 18 pt families are
+// italic-only: every style, REGULAR included, draws the italic glyphs.
+EpdFont serif10ItalicFont(&notoserif_10_italic);
+EpdFontFamily serif10FontFamily(10, &serif10ItalicFont);
+EpdFont serif12RegularFont(&notoserif_12_regular);
+EpdFont serif12ItalicFont(&notoserif_12_italic);
+EpdFontFamily serif12FontFamily(12, &serif12RegularFont, nullptr, &serif12ItalicFont);
+EpdFont serif18ItalicFont(&notoserif_18_italic);
+EpdFontFamily serif18FontFamily(18, &serif18ItalicFont);
 
 EpdFont ui10RegularFont(kNativeUiFaces ? &ubuntu_15_regular_2bit
                         : kScaledUi    ? &ubuntu_10_regular_2bit
-                                       : &ubuntu_10_regular);
-EpdFont ui10BoldFont(kNativeUiFaces ? &ubuntu_15_bold_2bit : kScaledUi ? &ubuntu_10_bold_2bit : &ubuntu_10_bold);
+                                       : &notosansui_10_regular);
+EpdFont ui10BoldFont(kNativeUiFaces ? &ubuntu_15_bold_2bit : kScaledUi ? &ubuntu_10_bold_2bit : &notosansui_10_bold);
 EpdFontFamily ui10FontFamily(kNativeUiFaces ? 15 : 10, &ui10RegularFont, &ui10BoldFont);
 
 EpdFont ui12RegularFont(kNativeUiFaces ? &ubuntu_18_regular_2bit
                         : kScaledUi    ? &ubuntu_12_regular_2bit
-                                       : &ubuntu_12_regular);
-EpdFont ui12BoldFont(kNativeUiFaces ? &ubuntu_18_bold_2bit : kScaledUi ? &ubuntu_12_bold_2bit : &ubuntu_12_bold);
+                                       : &notosansui_12_regular);
+EpdFont ui12BoldFont(kNativeUiFaces ? &ubuntu_18_bold_2bit : kScaledUi ? &ubuntu_12_bold_2bit : &notosansui_12_bold);
 EpdFontFamily ui12FontFamily(kNativeUiFaces ? 18 : 12, &ui12RegularFont, &ui12BoldFont);
 
 // Definitions for SilentRestart.h. RTC_NOINIT survives ESP.restart() but not power loss.
@@ -152,7 +162,8 @@ constexpr uint32_t SILENT_REBOOT_TARGET_HOME = 0;
 constexpr uint32_t SILENT_REBOOT_TARGET_READER = 1;
 constexpr uint32_t SILENT_REBOOT_TARGET_SETTINGS = 2;
 constexpr uint32_t SILENT_REBOOT_TARGET_JOIN_NETWORK = 3;
-constexpr uint32_t SILENT_REBOOT_TARGET_MAX = SILENT_REBOOT_TARGET_JOIN_NETWORK;
+constexpr uint32_t SILENT_REBOOT_TARGET_BINDERY = 4;
+constexpr uint32_t SILENT_REBOOT_TARGET_MAX = SILENT_REBOOT_TARGET_BINDERY;
 constexpr uint32_t SILENT_REBOOT_LIGHT_ON = 1U << 0;
 constexpr uint32_t SILENT_REBOOT_SUPPRESS_POWER = 1U << 1;
 
@@ -220,6 +231,7 @@ void silentRestartToReader() { silentRestartTo(SILENT_REBOOT_TARGET_READER, "rea
 
 void silentRestartToSettings() { silentRestartTo(SILENT_REBOOT_TARGET_SETTINGS, "settings"); }
 
+void silentRestartToBindery() { silentRestartTo(SILENT_REBOOT_TARGET_BINDERY, "bindery"); }
 void silentRestartToJoinNetwork() {
   if (deepSleepInProgress) return;
 #if FREEINK_CAP_TOUCH
@@ -700,6 +712,9 @@ void setupDisplayAndFonts(bool seamless = false) {
     renderer.insertUiFont(UI_12_FONT_ID, ui12FontFamily);
     renderer.insertUiFont(SMALL_FONT_ID, smallFontFamily);
   }
+  renderer.insertUiFont(SERIF_10_FONT_ID, serif10FontFamily);
+  renderer.insertUiFont(SERIF_12_FONT_ID, serif12FontFamily);
+  renderer.insertUiFont(SERIF_18_FONT_ID, serif18FontFamily);
 
   sdFontSystem.begin(renderer, smallFontFamily, ui10FontFamily, ui12FontFamily);
 
@@ -995,6 +1010,9 @@ void setup() {
   } else if (resume == BootResume::Silent && snapshotTarget == SILENT_REBOOT_TARGET_SETTINGS) {
     // Back out of the WiFi rows and the user is where they left off, not on Home.
     activityManager.goToSettings(SettingsSection::Network);
+  } else if (resume == BootResume::Silent && snapshotTarget == SILENT_REBOOT_TARGET_BINDERY) {
+    // Bindery rebooted itself for a fresh heap mid-run; pick the run back up.
+    activityManager.goToBindery(/*resuming=*/true);
   } else if (resume == BootResume::Silent) {
     // target == home (or reader with no open book): land on home — don't fall
     // through to the sleep-wake "resume reader" logic, which fires on stale

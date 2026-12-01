@@ -57,6 +57,11 @@ class SdCardFontSystem {
   /// The caller holds RenderLock.
   void releaseForStorage(GfxRenderer& renderer);
 
+  /// Free every SD font (reading font, UI family, UI fallbacks) for a
+  /// heap-hungry task that ends in a restart. Settings are untouched, so the
+  /// next boot loads the same fonts again. Call under a RenderLock.
+  void unloadAll(GfxRenderer& renderer) { releaseForStorage(renderer); }
+
   /// Resolve an SD card font ID from family name + reader point size.
   /// Returns 0 if not found. Used by CrossPointSettings::getReaderFontId().
   int resolveFontId(const char* familyName, uint8_t pointSize) const;

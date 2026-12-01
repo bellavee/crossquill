@@ -88,7 +88,7 @@ class GfxRenderer {
     w = x1 - x;
     h = y1 - y;
   }
-  void drawIconScaled(const uint8_t bitmap[], int x, int y, int size, int outSize) const;
+  void drawIconScaled(const uint8_t bitmap[], int x, int y, int size, int outSize, bool black = true) const;
 #if CROSSPOINT_GRAY_UI
   // One physical pixel of a scaled mask at `coverage` / 256: inked from half
   // coverage, and during a gray frame recorded at its real level.
@@ -280,6 +280,13 @@ class GfxRenderer {
   // setFallbackFont maps a primary UI font id to an SD font id of the same size.
   void setFallbackFont(int primaryFontId, int fallbackFontId) { fallbackFontMap_[primaryFontId] = fallbackFontId; }
   void clearFallbackFonts() { fallbackFontMap_.clear(); }
+  // Drop only the mappings that route to `fallbackFontId` (its font is being
+  // freed); fallbacks owned by another SD font manager stay in place.
+  void clearFallbacksTo(int fallbackFontId) {
+    for (auto it = fallbackFontMap_.begin(); it != fallbackFontMap_.end();) {
+      it = it->second == fallbackFontId ? fallbackFontMap_.erase(it) : std::next(it);
+    }
+  }
 
   void setFontVariantProvider(const FontVariantProvider& provider) { fontVariantProvider_ = provider; }
   int resolveFontVariant(const int fontId, const float scale) const {
@@ -415,7 +422,8 @@ class GfxRenderer {
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, bool roundTopLeft, bool roundTopRight,
                        bool roundBottomLeft, bool roundBottomRight, Color color) const;
   void drawImage(const uint8_t bitmap[], int x, int y, int width, int height) const;
-  void drawIcon(const uint8_t bitmap[], int x, int y, int size) const;
+  // black = false plots the icon's ink white (icons on a black selection).
+  void drawIcon(const uint8_t bitmap[], int x, int y, int size, bool black = true) const;
 #if CROSSPOINT_HIRES_UI_ICONS
   // Under a UI scale, drawIcon and drawMask draw an icon's hi-res artwork when
   // the table has it. The table must outlive the renderer.

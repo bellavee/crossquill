@@ -108,6 +108,9 @@ EpdFont notosans18ItalicFont(&notosans_18_italic);
 EpdFont notosans18BoldItalicFont(&notosans_18_bolditalic);
 EpdFontFamily notosans18FontFamily(18, &notosans18RegularFont, &notosans18BoldFont, &notosans18ItalicFont,
                                    &notosans18BoldItalicFont);
+// Single-style UI bold face for Quire's large reading-time numeral so scaled
+// boards (uiScale > 1.0) only build one ScaledFont rather than all four styles.
+EpdFontFamily ui18BoldFontFamily(18, &notosans18BoldFont, &notosans18BoldFont);
 
 #endif  // OMIT_FONTS
 
@@ -715,6 +718,9 @@ void setupDisplayAndFonts(bool seamless = false) {
   renderer.insertUiFont(SERIF_10_FONT_ID, serif10FontFamily);
   renderer.insertUiFont(SERIF_12_FONT_ID, serif12FontFamily);
   renderer.insertUiFont(SERIF_18_FONT_ID, serif18FontFamily);
+#ifndef OMIT_FONTS
+  renderer.insertUiFont(UI_18_FONT_ID, ui18BoldFontFamily);
+#endif
 
   sdFontSystem.begin(renderer, smallFontFamily, ui10FontFamily, ui12FontFamily);
 

@@ -369,6 +369,11 @@ class BaseTheme {
   // Part of the home tile kept as a snapshot between repaints (only the slow
   // cover read needs it). Default: the whole tile.
   virtual Rect homeCoverSnapshotRect(const GfxRenderer&, const Rect tile) const { return tile; }
+  // Direct-button Home slots (metrics.homeDirectButtons): shared between
+  // drawing and touch hit-testing so drawn pills and tap targets always match.
+  virtual Rect homeDirectButtonRect(const GfxRenderer&, int) const { return Rect{0, 0, 0, 0}; }
+  // Touch-only "More" pill on direct-button Home (empty on button-only boards).
+  virtual Rect homeMoreButtonRect(const GfxRenderer&) const { return Rect{0, 0, 0, 0}; }
   // Full-screen "opening this book" page in place of the indexing popup.
   // False = the theme has none; the caller shows drawPopup instead.
   virtual bool drawBookOpening(const GfxRenderer&, const BookOpening&) const { return false; }

@@ -93,6 +93,8 @@ class QuireTheme : public BaseTheme {
                            std::function<bool()> storeCoverBuffer, int progress) const override;
   int homeCoverThumbHeight(const GfxRenderer& renderer) const override;
   Rect homeCoverSnapshotRect(const GfxRenderer& renderer, Rect tile) const override;
+  Rect homeDirectButtonRect(const GfxRenderer& renderer, int index) const override;
+  Rect homeMoreButtonRect(const GfxRenderer& renderer) const override;
   void drawProgressBar(const GfxRenderer& renderer, Rect rect, size_t current, size_t total) const override;
   bool drawBookOpening(const GfxRenderer& renderer, const BookOpening& book) const override;
   bool usesReadingStatus() const override { return true; }

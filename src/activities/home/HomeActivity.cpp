@@ -754,27 +754,44 @@ void HomeActivity::loopDirectButtons() {
     return openMoreMenu();
   }
 
-  // Touch: the hint band, one quarter per button in the order drawn.
-  const int pageWidth = renderer.getScreenWidth();
-  const int pageHeight = renderer.getScreenHeight();
-  const int bandHeight = UITheme::getInstance().getMetrics().buttonHintsHeight;
-  int column = -1;
-  if (mappedInput.colTouch(column, 0, pageWidth / 4, 4, pageHeight - bandHeight, pageHeight) !=
-      MappedInputManager::RowTouch::Tap) {
-    return;
-  }
+  // Touch: hit-test the exact same rectangles QuireTheme draws (direct buttons,
+  // "More" pill, and the featured book cover to resume reading).
+  int tapX = 0;
+  int tapY = 0;
+  if (!mappedInput.wasScreenTapped(tapX, tapY)) return;
+
+  const auto hit = [&](const Rect& r) {
+    return r.width > 0 && r.height > 0 && tapX >= r.x && tapX < r.x + r.width && tapY >= r.y && tapY < r.y + r.height;
+  };
+
   const char* resume = nullptr;
   const auto labels = directButtonLabels(resume);
-  const char* tapped = column == 0 ? labels.btn1 : column == 1 ? labels.btn2 : column == 2 ? labels.btn3 : labels.btn4;
-  haptic_feedback::touchAction();
-  if (tapped == resume) {
+  const char* const slots[] = {labels.btn1, labels.btn2, labels.btn3, labels.btn4};
+  for (int i = 0; i < 4; ++i) {
+    if (slots[i] == nullptr || slots[i][0] == '\0') continue;
+    if (!hit(GUI.homeDirectButtonRect(renderer, i))) continue;
+    haptic_feedback::touchAction();
+    if (slots[i] == resume) {
+      resumeBook();
+    } else if (slots[i] == tr(STR_LIBRARY)) {
+      onLibraryOpen();
+    } else if (slots[i] == tr(STR_BINDERY)) {
+      onBinderyOpen();
+    } else if (slots[i] == tr(STR_SETTINGS_TITLE)) {
+      onSettingsOpen();
+    }
+    return;
+  }
+
+  if (hit(GUI.homeMoreButtonRect(renderer))) {
+    haptic_feedback::touchAction();
+    openMoreMenu();
+    return;
+  }
+
+  if (hasContinueReading && !recentBooks.empty() && hit(Rect{coverRectX, coverRectY, coverRectW, coverRectH})) {
+    haptic_feedback::touchAction();
     resumeBook();
-  } else if (tapped == tr(STR_LIBRARY)) {
-    onLibraryOpen();
-  } else if (tapped == tr(STR_BINDERY)) {
-    onBinderyOpen();
-  } else if (tapped == tr(STR_SETTINGS_TITLE)) {
-    onSettingsOpen();
   }
 }
 

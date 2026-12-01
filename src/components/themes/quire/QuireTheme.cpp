@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -20,17 +21,40 @@
 
 namespace {
 constexpr int radius = 6;
-constexpr int side = 22;       // page margin
-constexpr int columnGap = 18;  // cover to stats column
+constexpr int side = 22;         // page margin on wide panels (>= 480 logical px)
+constexpr int narrowSide = 18;   // page margin on denser/narrower panels (e.g. 456px Metalio 4 Plus)
+constexpr int columnGap = 18;    // cover to stats column on wide panels
+constexpr int narrowGap = 14;    // cover to stats column on narrower panels
 constexpr int capsTracking = 2;
 constexpr int hintWidth = 106;
 constexpr int hintHeight = 50;
-constexpr int hintTop = 6;  // inside the hint band
+constexpr int hintTop = 6;        // inside the hint band (button-only boards)
+constexpr int touchHintGap = 8;   // >= 6 px visible space between adjacent touch controls
+constexpr int touchBottomPad = 6; // clearance above viewableInsets.bottom
+constexpr int moreHeight = 38;
+constexpr int moreBottomGap = 12; // >= 6 px vertical gap above the direct buttons
 #ifdef OMIT_FONTS
 constexpr int bigFont = UI_12_FONT_ID;
 #else
-constexpr int bigFont = NOTOSANS_18_FONT_ID;  // 18pt: the mock's 37.5px numeral
+constexpr int bigFont = UI_18_FONT_ID;  // 18pt logical (auto-scaled on high-DPI boards)
 #endif
+
+constexpr int pageSideFor(const int width) { return width < 480 ? narrowSide : side; }
+constexpr int columnGapFor(const int width) { return width < 480 ? narrowGap : columnGap; }
+
+// Centers uppercase Latin glyphs vertically inside `boxHeight`, converting the
+// font's physical glyph->top into logical coordinates on scaled boards.
+int centeredCapTextY(const GfxRenderer& renderer, const int fontId, const int boxTop, const int boxHeight) {
+  int textY = boxTop + std::max(1, (boxHeight - renderer.getTextHeight(fontId)) / 2);
+  const auto fontIt = renderer.getFontMap().find(fontId);
+  if (fontIt != renderer.getFontMap().end()) {
+    if (const auto glyph = fontIt->second.getGlyph('H', EpdFontFamily::REGULAR)) {
+      const int capTop = static_cast<int>(lroundf(static_cast<float>(glyph->top) / renderer.uiScale()));
+      textY = boxTop + (boxHeight + capTop) / 2 - renderer.getFontAscenderSize(fontId);
+    }
+  }
+  return textY;
+}
 
 // Caps labels uppercase ASCII only: byte-wise toupper would leave a mixed-case
 // word in scripts with diacritics ("HôM NAY"), so those keep their case.
@@ -193,7 +217,40 @@ void QuireTheme::drawButtonHintsPrimary(GfxRenderer& renderer, const char* btn1,
   drawHints(renderer, labels, primary, true);
 }
 
-// Text-only buttons over the physical keys; the primary one is a black pill.
+Rect QuireTheme::homeDirectButtonRect(const GfxRenderer& renderer, const int index) const {
+  if (index < 0 || index >= 4) return Rect{0, 0, 0, 0};
+
+  if (gpio.hasTouch()) {
+    // Use the board's viewable content area so the buttons clear bottom bezel
+    // insets (e.g. Metalio 4 Plus's 12px physical bottom inset) and ignore
+    // UITheme::getMetrics().buttonHintsHeight, which is zeroed on touch boards.
+    const Rect content = UITheme::getContentArea(renderer);
+    const int margin = pageSideFor(content.width);
+    const int btnWidth = std::max(40, (content.width - 2 * margin - 3 * touchHintGap) / 4);
+    const int totalWidth = 4 * btnWidth + 3 * touchHintGap;
+    const int startX = content.x + (content.width - totalWidth) / 2;
+    const int top = content.y + content.height - touchBottomPad - hintHeight;
+    return Rect{startX + index * (btnWidth + touchHintGap), top, btnWidth, hintHeight};
+  }
+
+  // Physical key positions on button-only boards, matching BaseTheme::drawButtonHints.
+  constexpr int narrowSlots[] = {25, 130, 245, 350};
+  constexpr int wideSlots[] = {38, 154, 268, 384};
+  const int* slots = renderer.getScreenWidth() >= 528 ? wideSlots : narrowSlots;
+  const int top = renderer.getScreenHeight() - QuireMetrics::values.buttonHintsHeight + hintTop;
+  return Rect{slots[index], top, hintWidth, hintHeight};
+}
+
+Rect QuireTheme::homeMoreButtonRect(const GfxRenderer& renderer) const {
+  if (!gpio.hasTouch()) return Rect{0, 0, 0, 0};
+  const Rect rightSlot = homeDirectButtonRect(renderer, 3);
+  if (rightSlot.width <= 0) return Rect{0, 0, 0, 0};
+  return Rect{rightSlot.x, rightSlot.y - moreBottomGap - moreHeight, rightSlot.width, moreHeight};
+}
+
+// Text-only buttons over the physical keys (or evenly spaced touch slots); the
+// primary one is a black pill. On touch boards, Home also shows a subtle "More"
+// pill above the rightmost slot so File Browser / Transfer / Plugins stay discoverable.
 void QuireTheme::drawHints(GfxRenderer& renderer, const char* const labels[4], const int primary,
                            const bool always) const {
   if (gpio.hasTouch() && !always) return;
@@ -201,35 +258,35 @@ void QuireTheme::drawHints(GfxRenderer& renderer, const char* const labels[4], c
   const GfxRenderer::Orientation origOrientation = renderer.getOrientation();
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
 
-  const ThemeMetrics& metrics = UITheme::getInstance().getMetrics();
-  const int top = renderer.getScreenHeight() - metrics.buttonHintsHeight + hintTop;
-  // The physical key positions, as in BaseTheme::drawButtonHints.
-  constexpr int narrowSlots[] = {25, 130, 245, 350};
-  constexpr int wideSlots[] = {38, 154, 268, 384};
-  const int* slots = renderer.getScreenWidth() >= 528 ? wideSlots : narrowSlots;
   const bool grayscale = renderer.getRenderMode() != GfxRenderer::BW && !renderer.grayPlanesAreAbsolute();
-  // Center the capitals' ink in the pill: the ascender leaves room for stacked
-  // Vietnamese marks, so centering it would sit the label low.
-  int textY = top + std::max(1, (hintHeight - renderer.getTextHeight(UI_10_FONT_ID)) / 2);
-  const auto fontIt = renderer.getFontMap().find(UI_10_FONT_ID);
-  if (fontIt != renderer.getFontMap().end()) {
-    if (const auto glyph = fontIt->second.getGlyph('H', EpdFontFamily::REGULAR)) {
-      textY = top + (hintHeight + glyph->top) / 2 - renderer.getFontAscenderSize(UI_10_FONT_ID);
-    }
-  }
 
   for (int i = 0; i < 4; ++i) {
     if (labels[i] == nullptr || labels[i][0] == '\0') continue;
-    const int x = slots[i];
+    const Rect slot = homeDirectButtonRect(renderer, i);
     // Zero gray-plane bits leave the monochrome hint from the base pass intact.
-    renderer.fillRect(x, top, hintWidth, hintHeight, grayscale);
+    renderer.fillRect(slot.x, slot.y, slot.width, slot.height, grayscale);
     if (grayscale) continue;
     const bool isPrimary = i == primary;
     const auto style = isPrimary ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
-    if (isPrimary) renderer.fillRoundedRect(x, top, hintWidth, hintHeight, radius, Color::Black);
-    const std::string label = renderer.truncatedText(UI_10_FONT_ID, labels[i], hintWidth - 8, style);
+    if (isPrimary) renderer.fillRoundedRect(slot.x, slot.y, slot.width, slot.height, radius, Color::Black);
+    const std::string label = renderer.truncatedText(UI_10_FONT_ID, labels[i], slot.width - 8, style);
     const int width = renderer.getTextWidth(UI_10_FONT_ID, label.c_str(), style);
-    renderer.drawText(UI_10_FONT_ID, x + (hintWidth - width) / 2, textY, label.c_str(), !isPrimary, style);
+    const int textY = centeredCapTextY(renderer, UI_10_FONT_ID, slot.y, slot.height);
+    renderer.drawText(UI_10_FONT_ID, slot.x + (slot.width - width) / 2, textY, label.c_str(), !isPrimary, style);
+  }
+
+  if (always && gpio.hasTouch()) {
+    const Rect more = homeMoreButtonRect(renderer);
+    if (more.width > 0 && more.height > 0) {
+      renderer.fillRect(more.x, more.y, more.width, more.height, grayscale);
+      if (!grayscale) {
+        renderer.drawRoundedRect(more.x, more.y, more.width, more.height, 1, radius, true);
+        const std::string label = renderer.truncatedText(UI_10_FONT_ID, tr(STR_MORE), more.width - 8);
+        const int width = renderer.getTextWidth(UI_10_FONT_ID, label.c_str());
+        const int textY = centeredCapTextY(renderer, UI_10_FONT_ID, more.y, more.height);
+        renderer.drawText(UI_10_FONT_ID, more.x + (more.width - width) / 2, textY, label.c_str(), true);
+      }
+    }
   }
 
   renderer.setOrientation(origOrientation);
@@ -269,9 +326,13 @@ void QuireTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* to
 // --- Home ---
 
 Rect QuireTheme::coverRect(const GfxRenderer&, const Rect tile) {
-  // 58% of the inner width at 5:7: 280x392 on the X3's 528px panel.
-  const int width = (tile.width - 2 * side) * 58 / 100;
-  return Rect{tile.x + side, tile.y, width, width * UITheme::COVER_ASPECT_HEIGHT / UITheme::COVER_ASPECT_WIDTH};
+  // 58% of the inner width at 5:7 on wide panels (280x392 on X3's 528px panel);
+  // 54% on narrower logical widths (e.g. Metalio 4 Plus's 456px) so the stats
+  // column beside the cover keeps enough width and room for the 7-day bar chart.
+  const int margin = pageSideFor(tile.width);
+  const int coverPercent = tile.width < 480 ? 54 : 58;
+  const int width = (tile.width - 2 * margin) * coverPercent / 100;
+  return Rect{tile.x + margin, tile.y, width, width * UITheme::COVER_ASPECT_HEIGHT / UITheme::COVER_ASPECT_WIDTH};
 }
 
 int QuireTheme::homeCoverThumbHeight(const GfxRenderer& renderer) const {
@@ -287,6 +348,8 @@ void QuireTheme::drawRecentBookCover(GfxRenderer& renderer, const Rect rect, con
                                      bool& bufferRestored, std::function<bool()> storeCoverBuffer,
                                      const int /*progress*/) const {
   const Rect cover = coverRect(renderer, rect);
+  const int margin = pageSideFor(rect.width);
+  const int gap = columnGapFor(rect.width);
   const bool hasBook = !recentBooks.empty();
   const auto& status = reading_status::current();
 
@@ -305,12 +368,12 @@ void QuireTheme::drawRecentBookCover(GfxRenderer& renderer, const Rect rect, con
     drawCover(renderer, std::string(), cover);
   }
 
-  const int columnX = cover.x + cover.width + columnGap;
-  drawStats(renderer, columnX, cover.y, rect.x + rect.width - side - columnX, cover.height);
+  const int columnX = cover.x + cover.width + gap;
+  drawStats(renderer, columnX, cover.y, rect.x + rect.width - margin - columnX, cover.height);
 
   // The book's place: title, chapter, progress.
-  const int left = rect.x + side;
-  const int width = rect.width - 2 * side;
+  const int left = rect.x + margin;
+  const int width = rect.width - 2 * margin;
   int y = cover.y + cover.height + 22;
   if (!hasBook) {
     renderer.drawText(SERIF_12_FONT_ID, left, y, tr(STR_QUIRE_NO_BOOK), true);
@@ -419,8 +482,9 @@ void QuireTheme::drawStats(const GfxRenderer& renderer, const int x, const int y
                   : goal > 0        ? formatted(StrId::STR_QUIRE_OF_FORMAT, stats.finishedThisYear, goal)
                                     : std::to_string(stats.finishedThisYear)},
   };
+  const int rowGap = height < 350 ? 8 : 12;
   for (const auto& row : rows) {
-    cursor += 12;
+    cursor += rowGap;
     drawCaps(renderer, x, cursor, row.label);
     cursor += smallLine;
     const std::string value = renderer.truncatedText(UI_12_FONT_ID, row.value.c_str(), width, EpdFontFamily::BOLD);

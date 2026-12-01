@@ -7,6 +7,7 @@
 #define NOTOSANS_18_FONT_ID (-348426591)
 #define UI_10_FONT_ID (1722455843)
 #define UI_12_FONT_ID (-1580870773)
+#define UI_18_FONT_ID (362305653)
 #define SMALL_FONT_ID (-1020036637)
 #define SERIF_10_FONT_ID (1715489002)
 #define SERIF_12_FONT_ID (325545820)
@@ -20,6 +21,7 @@ static_assert(NOTOSANS_16_FONT_ID != 0, "Font ID collision with sentinel");
 static_assert(NOTOSANS_18_FONT_ID != 0, "Font ID collision with sentinel");
 static_assert(UI_10_FONT_ID != 0, "Font ID collision with sentinel");
 static_assert(UI_12_FONT_ID != 0, "Font ID collision with sentinel");
+static_assert(UI_18_FONT_ID != 0, "Font ID collision with sentinel");
 static_assert(SMALL_FONT_ID != 0, "Font ID collision with sentinel");
 static_assert(SERIF_10_FONT_ID != 0, "Font ID collision with sentinel");
 static_assert(SERIF_12_FONT_ID != 0, "Font ID collision with sentinel");
